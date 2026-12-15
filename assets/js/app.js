@@ -1,7 +1,7 @@
 import { loadState, saveState, clearState } from './db.js';
 import {
   defaultState, normaliseState, createId, todayKey, addDays, formatDate, formatDuration,
-  currentTimerMs, reviewInterval, dueReviews, subjectStats, lectureLabel, escapeHTML as e,
+  currentTimerMs, reviewInterval, dueReviews, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams, escapeHTML as e,
 } from './data.js';
 import {
   openModal, closeModal, toast, field, selectOptions, confirmDialog, actionButton, icon,
@@ -30,6 +30,15 @@ const chapter = id => state.chapters.find(x => x.id === id);
 const lecture = id => state.lectures.find(x => x.id === id);
 const dateInput = (v = todayKey()) => field('Date', 'date', v, 'date', { required: true });
 const subjectsSelect = (selected = '') => field('Subject', 'subjectId', selected, 'select', { options: selectOptions(state.subjects) });
+const subjectCheckboxes = (selected = [], coverage = {}) => {
+  const selectedIds = new Set(selected);
+  const choices = state.subjects.map(item => {
+    const inputId = `exam-subject-${item.id}`;
+    const value = coverage?.[item.id] ?? '';
+    return `<div class=\"exam-subject-option\"><label class=\"multi-check-option\" for=\"${e(inputId)}\"><input id=\"${e(inputId)}\" type=\"checkbox\" name=\"subjectIds\" value=\"${e(item.id)}\" ${selectedIds.has(item.id) ? 'checked' : ''}><span>${e(item.name)}</span></label><label class=\"exam-coverage-input\"><span>Syllabus covered</span><span class=\"exam-coverage-control\"><input type=\"number\" name=\"coverage_${e(item.id)}\" min=\"0\" max=\"100\" step=\"1\" value=\"${e(value)}\" placeholder=\"—\" aria-label=\"${e(item.name)} exam syllabus coverage percentage\"><b>%</b></span></label></div>`;
+  }).join('');
+  return `<fieldset class=\"field multi-check-field\"><legend>Subjects included</legend>${choices ? `<div class=\"multi-check-list\">${choices}</div>` : '<p class=\"field-hint\">Create at least one subject in Learning before adding an exam.</p>'}<small class=\"field-hint\">Select every subject covered by this examination. Optionally enter the exam-specific syllabus completion percentage for each subject. Leave it blank until you have measured it.</small></fieldset>`;
+};
 const lecturesSelect = (selected = '') => field('Lecture', 'lectureId', selected, 'select', { options: selectOptions(state.lectures.map(l => ({ id: l.id, name: `${subject(chapter(l.chapterId)?.subjectId)?.name || 'Subject'} · ${chapter(l.chapterId)?.name || 'Chapter'} · ${l.title}` }))) });
 
 async function persist({ rerender = true } = {}) {
@@ -154,11 +163,35 @@ async function toggleTask(id) {
 }
 
 function examForm(existing=null) {
-  openModal({title:existing?'Edit exam':'Add exam',subtitle:'Connect an academic deadline to a subject.',content:`${field('Exam name','name',existing?.name||'','text',{required:true})}${subjectsSelect(existing?.subjectId||'')}${field('Exam date','date',existing?.date||todayKey(),'date',{required:true})}${field('Syllabus / milestones','notes',existing?.notes||'','textarea')}`,onSubmit:async fd=>{const name=val(fd,'name');if(!name)throw new Error('Add an exam name.');const obj={id:existing?.id||createId('exam'),name,subjectId:val(fd,'subjectId'),date:val(fd,'date'),notes:val(fd,'notes')};if(existing)Object.assign(existing,obj);else state.exams.push(obj);await persist();toast(existing?'Exam updated.':'Exam added.');}});
+  const selected = existing ? examSubjectIds(existing) : [];
+  openModal({title:existing?'Edit exam':'Add exam',subtitle:'Create one examination and attach every subject it covers.',wide:true,content:`${field('Exam name','name',existing?.name||'','text',{required:true,placeholder:'e.g. Semester 1 Examination'})}${subjectCheckboxes(selected,existing?.subjectCoverage||{})}${field('Exam date','date',existing?.date||todayKey(),'date',{required:true})}${field('Syllabus / milestones','notes',existing?.notes||'','textarea')}`,onSubmit:async fd=>{
+    const name=val(fd,'name');
+    if(!name)throw new Error('Add an exam name.');
+    const subjectIds=[...new Set(fd.getAll('subjectIds').map(value=>String(value)).filter(Boolean))];
+    if(!subjectIds.length)throw new Error('Select at least one subject for this exam.');
+    const knownIds=new Set(state.subjects.map(item=>item.id));
+    if(subjectIds.some(id=>!knownIds.has(id)))throw new Error('One or more selected subjects no longer exist. Refresh the form and try again.');
+    const subjectCoverage={};
+    for(const id of subjectIds){const raw=val(fd,`coverage_${id}`);if(raw===''){subjectCoverage[id]=null;continue;}const coverage=Number(raw);if(!Number.isFinite(coverage)||coverage<0||coverage>100)throw new Error(`Syllabus coverage for ${subject(id)?.name||'a subject'} must be between 0 and 100.`);subjectCoverage[id]=coverage;}
+    const obj={id:existing?.id||createId('exam'),name,subjectIds,subjectId:subjectIds[0],subjectCoverage,date:val(fd,'date'),notes:val(fd,'notes')};
+    if(existing)Object.assign(existing,obj);else state.exams.push(obj);
+    await persist();toast(existing?'Exam updated.':'Exam added.');
+  }});
 }
 function testResultForm(examId) {
   const ex=state.exams.find(x=>x.id===examId);if(!ex)return;
-  openModal({title:'Record practice test',subtitle:ex.name,content:`${field('Test name','name','','text',{required:true})}${field('Date','date',todayKey(),'date',{required:true})}<div class="form-grid">${field('Score','score',0,'number',{min:0,step:'any',required:true})}${field('Maximum marks','maxMarks',100,'number',{min:0.01,step:'any',required:true})}</div>${field('Notes','notes','','textarea')}${field('Areas to improve','improvements','','textarea')}`,onSubmit:async fd=>{const score=num(fd,'score');const max=num(fd,'maxMarks');if(max<=0||score>max)throw new Error('Score must be between zero and maximum marks.');state.testResults.push({id:createId('test'),examId,name:val(fd,'name'),date:val(fd,'date'),score,maxMarks:max,percentage:Math.round(score/max*1000)/10,notes:val(fd,'notes'),improvements:val(fd,'improvements')});await persist();toast('Test result saved.');}});
+  const linkedSubjects=examSubjectIds(ex).map(id=>subject(id)).filter(Boolean);
+  if(!linkedSubjects.length)return toast('Add at least one existing subject to this exam first.','error');
+  const subjectDefault=linkedSubjects.length===1?linkedSubjects[0].id:'';
+  openModal({title:'Record practice test',subtitle:`${ex.name} · choose the subject this test covers`,content:`${field('Subject','subjectId',subjectDefault,'select',{options:selectOptions(linkedSubjects) ,required:true,hint:'Each practice-test result belongs to one subject. Add separate results for separate subject papers.'})}${field('Test name','name','','text',{required:true,placeholder:'e.g. Mechanics mock test'})}${field('Date','date',todayKey(),'date',{required:true})}<div class=\"form-grid\">${field('Score','score',0,'number',{min:0,step:'any',required:true})}${field('Maximum marks','maxMarks',100,'number',{min:0.01,step:'any',required:true})}</div>${field('Notes','notes','','textarea')}${field('Areas to improve','improvements','','textarea')}`,onSubmit:async fd=>{
+    const selectedSubject=val(fd,'subjectId');
+    if(!linkedSubjects.some(item=>item.id===selectedSubject))throw new Error('Choose a subject included in this exam.');
+    const name=val(fd,'name');if(!name)throw new Error('Add a test name.');
+    const score=num(fd,'score');const max=num(fd,'maxMarks');
+    if(max<=0||score>max)throw new Error('Score must be between zero and maximum marks.');
+    state.testResults.push({id:createId('test'),examId,subjectId:selectedSubject,name,date:val(fd,'date'),score,maxMarks:max,percentage:Math.round(score/max*1000)/10,notes:val(fd,'notes'),improvements:val(fd,'improvements')});
+    await persist();toast('Practice-test result saved.');
+  }});
 }
 
 function sessionForm() {
@@ -281,7 +314,7 @@ async function handleAction(action) {
   if(action==='toggle-menu') { $('#sidebar')?.classList.toggle('open'); return; }
   if(action==='new-subject') return subjectForm();
   if(action.startsWith('edit-subject:')) return subjectForm(subject(action.split(':')[1]));
-  if(action.startsWith('delete-subject:')) {const id=action.split(':')[1];const item=subject(id);if(!item)return;return confirmDialog({title:'Delete subject and its learning records?',message:`This removes ${item.name}, its chapters and lectures, and associated recall, review, question-practice, exam, and test records. Export a backup first if you need to keep them.`,confirmLabel:'Delete subject',destructive:true,onConfirm:async()=>{const chapterIds=state.chapters.filter(x=>x.subjectId===id).map(x=>x.id);const lectureIds=state.lectures.filter(x=>chapterIds.includes(x.chapterId)).map(x=>x.id);const examIds=state.exams.filter(x=>x.subjectId===id).map(x=>x.id);state.subjects=state.subjects.filter(x=>x.id!==id);state.chapters=state.chapters.filter(x=>!chapterIds.includes(x.id));state.lectures=state.lectures.filter(x=>!lectureIds.includes(x.id));state.recalls=state.recalls.filter(x=>!lectureIds.includes(x.lectureId));state.reviews=state.reviews.filter(x=>!lectureIds.includes(x.lectureId));state.practices=state.practices.filter(x=>x.subjectId!==id&&!lectureIds.includes(x.lectureId));state.exams=state.exams.filter(x=>x.subjectId!==id);state.testResults=state.testResults.filter(x=>!examIds.includes(x.examId));await persist();toast('Subject and linked records deleted.');}});}
+  if(action.startsWith('delete-subject:')) {const id=action.split(':')[1];const item=subject(id);if(!item)return;return confirmDialog({title:'Delete subject and its learning records?',message:`This removes ${item.name}, its chapters and lectures, subject-specific test results, and its link to any multi-subject exams. Exams with other subjects will remain. Export a backup first if you need to keep these records.`,confirmLabel:'Delete subject',destructive:true,onConfirm:async()=>{const chapterIds=state.chapters.filter(x=>x.subjectId===id).map(x=>x.id);const lectureIds=state.lectures.filter(x=>chapterIds.includes(x.chapterId)).map(x=>x.id);state.subjects=state.subjects.filter(x=>x.id!==id);state.chapters=state.chapters.filter(x=>!chapterIds.includes(x.id));state.lectures=state.lectures.filter(x=>!lectureIds.includes(x.id));state.recalls=state.recalls.filter(x=>!lectureIds.includes(x.lectureId));state.reviews=state.reviews.filter(x=>!lectureIds.includes(x.lectureId));state.practices=state.practices.filter(x=>x.subjectId!==id&&!lectureIds.includes(x.lectureId));const examRecords=detachSubjectFromExams(id,state.exams,state.testResults);state.exams=examRecords.exams;state.testResults=examRecords.testResults;await persist();toast('Subject deleted. Multi-subject exams with other subjects were kept.');}});}
   if(action.startsWith('delete-chapter:')) {const id=action.split(':')[1];const item=chapter(id);if(!item)return;return confirmDialog({title:'Delete chapter?',message:`This removes ${item.name}, its lectures, and all associated recall, review, and question-practice records.`,confirmLabel:'Delete chapter',destructive:true,onConfirm:async()=>{const lectureIds=state.lectures.filter(x=>x.chapterId===id).map(x=>x.id);state.chapters=state.chapters.filter(x=>x.id!==id);state.lectures=state.lectures.filter(x=>x.chapterId!==id);state.recalls=state.recalls.filter(x=>!lectureIds.includes(x.lectureId));state.reviews=state.reviews.filter(x=>!lectureIds.includes(x.lectureId));state.practices=state.practices.filter(x=>x.chapterId!==id&&!lectureIds.includes(x.lectureId));await persist();toast('Chapter deleted.');}});}
   if(action.startsWith('delete-lecture:')) {const id=action.split(':')[1];const item=lecture(id);if(!item)return;return confirmDialog({title:'Delete lecture?',message:`This removes ${item.title} and its recall, review, and question-practice history.`,confirmLabel:'Delete lecture',destructive:true,onConfirm:async()=>{state.lectures=state.lectures.filter(x=>x.id!==id);state.recalls=state.recalls.filter(x=>x.lectureId!==id);state.reviews=state.reviews.filter(x=>x.lectureId!==id);state.practices=state.practices.filter(x=>x.lectureId!==id);await persist();toast('Lecture deleted.');}});}
   if(action.startsWith('new-chapter:')) return chapterForm(action.split(':')[1]);
@@ -312,7 +345,7 @@ async function handleAction(action) {
   if(action==='new-exam') return examForm();
   if(action.startsWith('edit-exam:')) return examForm(state.exams.find(x=>x.id===action.split(':')[1]));
   if(action.startsWith('new-test:')) return testResultForm(action.split(':')[1]);
-  if(action.startsWith('view-tests:')) {const id=action.split(':')[1];const ex=state.exams.find(x=>x.id===id);const list=state.testResults.filter(x=>x.examId===id).sort((a,b)=>b.date.localeCompare(a.date));return openModal({title:`Test history · ${ex?.name||'Exam'}`,wide:true,content:list.map(t=>`<div class="reflection-item"><strong>${e(t.name)} · ${t.percentage}% (${t.score}/${t.maxMarks})</strong><small class="field-hint">${formatDate(t.date)}</small><p>${e(t.notes||'')}</p>${t.improvements?`<p>Improve: ${e(t.improvements)}</p>`:''}</div>`).join('')||'<p>No test results yet.</p>'});}
+  if(action.startsWith('view-tests:')) {const id=action.split(':')[1];const ex=state.exams.find(x=>x.id===id);const list=state.testResults.filter(x=>x.examId===id).sort((a,b)=>b.date.localeCompare(a.date));return openModal({title:`Test history · ${ex?.name||'Exam'}`,wide:true,content:list.map(t=>`<div class="reflection-item"><strong>${e(t.name)} · ${t.percentage}% (${t.score}/${t.maxMarks})</strong><small class="field-hint">${e(subject(t.subjectId)?.name||'Subject not assigned')} · ${formatDate(t.date)}</small><p>${e(t.notes||'')}</p>${t.improvements?`<p>Improve: ${e(t.improvements)}</p>`:''}</div>`).join('')||'<p>No test results yet.</p>'});}
   if(action.startsWith('delete-exam:')) {const id=action.split(':')[1];const ex=state.exams.find(x=>x.id===id);return confirmDialog({title:'Delete exam?',message:`This removes ${ex?.name||'the exam'} and its practice test records.`,confirmLabel:'Delete exam',destructive:true,onConfirm:async()=>{state.exams=state.exams.filter(x=>x.id!==id);state.testResults=state.testResults.filter(x=>x.examId!==id);await persist();}});}
   if(action==='new-session') return sessionForm();
   if(action==='timer-start') return startTimer();

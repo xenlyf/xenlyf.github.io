@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.0.1';
+export const APP_VERSION = '2.0.2';
 export const STORAGE_SCHEMA = 1;
 
 export const NAV = [
@@ -146,6 +146,25 @@ export function reviewInterval(quality) {
   return ({ difficult: 1, partial: 3, strong: 7 })[quality] || 3;
 }
 
+export function examSubjectIds(exam) {
+  const ids = Array.isArray(exam?.subjectIds) ? exam.subjectIds : (exam?.subjectId ? [exam.subjectId] : []);
+  return [...new Set(ids.filter(id => typeof id === 'string' && id.trim()))];
+}
+
+export function detachSubjectFromExams(subjectId, exams = [], testResults = []) {
+  const removedExamIds = new Set();
+  const nextExams = exams.map(exam => {
+    const subjectIds = examSubjectIds(exam).filter(id => id !== subjectId);
+    if (!subjectIds.length) {
+      removedExamIds.add(exam.id);
+      return null;
+    }
+    return { ...exam, subjectIds, subjectId: subjectIds[0] };
+  }).filter(Boolean);
+  const nextTestResults = testResults.filter(test => !removedExamIds.has(test.examId) && test.subjectId !== subjectId);
+  return { exams: nextExams, testResults: nextTestResults };
+}
+
 export function defaultState() {
   return {
     schema: STORAGE_SCHEMA,
@@ -176,6 +195,45 @@ export function normaliseState(input) {
     }
     base[key] = collection;
   }
+  // Migrate legacy single-subject exams to the multi-subject model. Keep subjectId
+  // as a first-subject compatibility alias so older backups remain readable.
+  base.exams = base.exams.map(exam => {
+    if (exam.subjectIds !== undefined && !Array.isArray(exam.subjectIds)) {
+      throw new Error('Invalid subject list on exam record.');
+    }
+    const rawIds = Array.isArray(exam.subjectIds) ? exam.subjectIds : (exam.subjectId ? [exam.subjectId] : []);
+    for (const id of rawIds) {
+      if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) {
+        throw new Error('Invalid subject ID on exam record.');
+      }
+    }
+    const subjectIds = [...new Set(rawIds)];
+    const rawCoverage = exam.subjectCoverage ?? {};
+    if (!rawCoverage || typeof rawCoverage !== 'object' || Array.isArray(rawCoverage)) {
+      throw new Error('Invalid subject coverage on exam record.');
+    }
+    const subjectCoverage = {};
+    for (const [id, value] of Object.entries(rawCoverage)) {
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(id) || (value !== null && value !== '' && (!Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > 100))) {
+        throw new Error('Invalid exam syllabus coverage value.');
+      }
+      subjectCoverage[id] = value === '' ? null : value === null ? null : Number(value);
+    }
+    return { ...exam, subjectIds, subjectId: subjectIds[0] || '', subjectCoverage };
+  });
+  const examsById = new Map(base.exams.map(exam => [exam.id, exam]));
+  base.testResults = base.testResults.map(test => {
+    let subjectId = test.subjectId || '';
+    if (subjectId && (typeof subjectId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(subjectId))) {
+      throw new Error('Invalid subject ID on practice-test record.');
+    }
+    if (!subjectId) {
+      const linkedExam = examsById.get(test.examId);
+      const linkedSubjects = linkedExam ? examSubjectIds(linkedExam) : [];
+      if (linkedSubjects.length === 1) subjectId = linkedSubjects[0];
+    }
+    return { ...test, subjectId };
+  });
   for (const key of ['profile', 'settings', 'timer', 'ui']) {
     if (input[key] !== undefined && (!input[key] || typeof input[key] !== 'object' || Array.isArray(input[key]))) {
       throw new Error(`Invalid “${key}” object in backup.`);

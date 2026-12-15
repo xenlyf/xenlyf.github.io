@@ -10,6 +10,8 @@ const manifest = JSON.parse(await readFile(path.join(root, 'manifest.webmanifest
 const sw = await readFile(path.join(root, 'sw.js'), 'utf8');
 const views = await readFile(path.join(root, 'assets/js/views.js'), 'utf8');
 const app = await readFile(path.join(root, 'assets/js/app.js'), 'utf8');
+const data = await readFile(path.join(root, 'assets/js/data.js'), 'utf8');
+const css = await readFile(path.join(root, 'assets/css/app.css'), 'utf8');
 const { defaultState } = await import('../assets/js/data.js');
 const { renderPage, renderShell } = await import('../assets/js/views.js');
 
@@ -25,6 +27,18 @@ assert.match(views, /function renderGuide\(s\)/);
 for (const phrase of ['First-time setup', 'How each area works', 'Planner outcomes do not auto-link to tasks', 'Local data means you own the backups']) assert.ok(views.includes(phrase), `Guide missing: ${phrase}`);
 assert.match(app, /guide:'Guide & help'/);
 assert.match(app, /action==='open-guide'/);
+assert.match(app, /name=\\\"subjectIds\\\"/);
+assert.match(app, /fd\.getAll\('subjectIds'\)/);
+assert.match(app, /testResultForm/);
+assert.match(data, /export function examSubjectIds/);
+assert.match(data, /export function detachSubjectFromExams/);
+assert.match(data, /legacy single-subject exams/);
+assert.match(views, /Subjects & coverage/);
+assert.match(app, /subjectCoverage/);
+assert.match(app, /Syllabus covered/);
+assert.match(views, /Exam syllabus/);
+assert.match(views, /one subject within that exam/);
+assert.match(css, /multi-check-list/);
 const guideMarkup = renderPage(defaultState(), 'guide');
 const shellMarkup = renderShell(defaultState(), 'today');
 const plannerMarkup = renderPage(defaultState(), 'planner');

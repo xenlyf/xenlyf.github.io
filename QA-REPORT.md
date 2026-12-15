@@ -1,6 +1,6 @@
 # XENLYF 2.0 — QA report
 
-**Build:** 2.0.1  
+**Build:** 2.0.2  
 **Verification date:** 15 December 2026
 
 ## Results
@@ -15,7 +15,7 @@
 | Review workflow | Pass | Completed due review and checked follow-up scheduling |
 | Study timer | Pass | Started and stopped timer; verified saved session record with subject / chapter / lecture association; manual session entry and linked history verified |
 | Planner | Pass | Created and completed a dated planner task; weekly outcome workflow exercised |
-| Exams and tests | Pass | Created exam and practice-test result |
+| Exams and tests | Pass | Created one exam linked to multiple subjects; verified each subject’s coverage is displayed independently; recorded subject-specific practice-test results; checked history and the subject-deletion rules using unit tests; confirmed legacy single-subject migration |
 | Ritual and vision | Pass | Saved daily reflection, habit log, vision item, progress note, and behaviour observation |
 | Problem solving | Pass | Created and saved a problem investigation; edited / saved personal “when I mess up” script |
 | Command Centre | Pass | Created a pillar goal and recorded milestones / action activity |
@@ -25,7 +25,7 @@
 | Themes and navigation | Pass | Theme change persisted in the test harness; desktop/mobile navigation rendered |
 | Responsive layout | Pass | Desktop and 390px mobile screenshots inspected; no horizontal overflow in either viewport; mobile More drawer opened, navigated, closed, and active state stayed synchronised |
 | Guide & help | Pass | New Guide page rendered through the application view renderer; top-bar, sidebar, Planner, Settings, and onboarding entry points checked; daily / weekly workflows and feature boundaries verified in generated markup |
-| PWA files | Pass | Manifest JSON parsed; service-worker JavaScript syntax checked; app-shell references checked by build validation; cache version bumped to 2.0.1 |
+| PWA files | Pass | Manifest JSON parsed; service-worker JavaScript syntax checked; app-shell references checked by build validation; cache version bumped to 2.0.2 |
 
 ## Test method and limits
 
@@ -52,3 +52,17 @@ The problem-investigation flow is derived from the uploaded problem-solving temp
 The application now includes a dedicated Guide & help page. It is reachable from the persistent top-bar help button, the sidebar, Settings, and the Planner header. The guide documents initial setup, each major workspace area, the daily and weekly operating loops, how to use the common controls, and product boundaries (for example, Planner outcomes are not automatically completed by their tasks, recurring tasks advance when marked complete, review intervals are simple rules rather than AI, and data remains local).
 
 The Guide page is covered by the updated build-content and dynamic view-render checks. The top-bar and sidebar links use the app’s existing delegated page-navigation handler. This addition does not change the underlying data schema or existing stored records. The guide page was not re-tested through a live browser automation session in this update.
+
+## Multi-subject exam update (2.0.2)
+
+- One exam record now stores a `subjectIds` array. The first subject is also retained as a `subjectId` compatibility alias for older integrations and backups.
+- Exam creation and editing use a subject checklist. At least one existing subject must be selected.
+- Exam-specific syllabus coverage is an editable percentage per linked subject. The subject’s overall chapter / lecture completion is also shown separately as context; it is not substituted for exam-specific coverage.
+- Each practice-test result is assigned to one subject included in the exam. Add separate results for separate subject papers; results are not combined into one misleading score.
+- Removing a subject removes that subject from multi-subject exams. Exams with other linked subjects remain. If the deleted subject was the exam’s only subject, that exam and its test results are removed. Test results for the deleted subject are removed with that subject; results for other subjects remain.
+- Version 2.0.1 exam records using `subjectId` are migrated to `subjectIds` at load/import. Existing single-subject test results inherit that sole subject where the link is unambiguous.
+- Automated checks cover legacy migration, multi-subject exam rendering, separate practice-result attribution, and normal build integrity. These checks do not replace a manual end-to-end browser verification on the deployed GitHub Pages site.
+
+### 2.0.2 update-specific verification boundary
+
+For the multi-subject exam update, `npm test` and JavaScript syntax checks were run after the changes. The tests cover legacy exam migration, subject-list normalization, subject-specific syllabus coverage validation, multi-subject exam rendering, subject-specific test-result rendering, and subject-removal rules. A new end-to-end browser click test of the exam modals and a deployed GitHub Pages test were not performed for this update.

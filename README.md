@@ -24,7 +24,7 @@ Opening `index.html` directly with `file://` is not the recommended path. Use lo
 - **Question practice:** homework and extra questions, attempted / solved / remaining, time, important questions, and retry flags.
 - **Reviews:** due, overdue, upcoming, and completed queue, plus a monthly calendar and exam markers.
 - **Study time:** start, pause, resume, stop-and-save, manual sessions, optional subject / chapter / lecture links, and subject / activity summaries.
-- **Exams:** syllabus coverage, exam dates, milestones, and practice-test results.
+- **Exams:** create one examination with multiple linked subjects, enter exam-specific syllabus coverage for each subject, view each subject’s overall course lecture coverage separately for context, and record subject-specific practice-test results under that single exam.
 - **Planner:** seven-day view, priorities, weekly outcomes, completion, and recurring tasks.
 - **Ritual & vision:** morning and evening reflection, habits, daily principle, data drops, and vision milestones.
 - **Command Centre:** Rich, Muscular, and Intelligent pillars with goals, numeric milestones, actions, and autonomy / competence / relatedness prompts.
@@ -32,7 +32,7 @@ Opening `index.html` directly with `file://` is not the recommended path. Use lo
 - **Guide & help:** an in-app operating guide explaining what each area does, how to use its controls, the daily / weekly workflows, and important automation and data limitations. It is always available from the top-bar help button and sidebar.
 - **Settings:** system / light / dark / Dracula / Catppuccin / AMOLED themes, JSON export / import, copy backup, interface reset, and factory reset.
 
-The app starts with an empty workspace. Metrics are derived from actual records; the app does not seed fake activity or claim that lecture completion equals mastery.
+Existing version 2.0.1 single-subject exam records are migrated automatically to the new multi-subject structure when the workspace loads. Existing practice-test results are linked to the exam’s only subject where that is unambiguous. The app starts with an empty workspace for new users. Metrics are derived from actual records; the app does not seed fake activity or claim that lecture completion equals mastery.
 
 ## Technology and architecture
 
