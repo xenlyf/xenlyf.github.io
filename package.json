@@ -1,0 +1,10 @@
+{
+  "name": "xenlyf-2",
+  "version": "2.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/run-smoke.mjs && node tests/check-build.mjs"
+  },
+  "description": "Standalone local-first PWA. No build step or runtime dependency required."
+}
