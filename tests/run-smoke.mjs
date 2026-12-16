@@ -9,7 +9,7 @@ import {
 import { renderPage, renderShell } from '../assets/js/views.js';
 
 const state = defaultState();
-assert.equal(APP_VERSION, '3.3.1');
+assert.equal(APP_VERSION, '3.3.3');
 const onboardingDefaults = defaultState();
 assert.equal(onboardingDefaults.ui.onboardingStep, 0);
 assert.equal(onboardingDefaults.ui.onboardingStarted, false);
@@ -410,5 +410,10 @@ assert.match(plannerMarkup, /10:00 · 60m/);
 assert.match(renderShell(defaultState(), 'today'), /mobile-dock/);
 assert.match(renderShell(defaultState(), 'today'), /sidebar-scrim/);
 assert.match(renderShell(defaultState(), 'today'), /aria-label="Close navigation"/);
+const shellMarkup = renderShell(defaultState(), 'today');
+assert.match(shellMarkup, /id="live-clock" class="top-clock"/);
+assert.doesNotMatch(shellMarkup, /class="top-date"/);
+assert.match(shellMarkup, /class="icon-button sidebar-close"/);
+assert.match(shellMarkup, /data-action="toggle-menu"[^>]*aria-controls="sidebar"/);
 
 console.log('XENLYF smoke tests passed.');

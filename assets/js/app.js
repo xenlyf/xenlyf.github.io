@@ -17,6 +17,7 @@ const mobileSidebarLayout = () => window.matchMedia('(max-width: 800px)').matche
 let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 let weekOffset = 0;
 let timerInterval = null;
+let liveClockInterval = null;
 let saveQueue = Promise.resolve();
 let fallbackStorageNoticeShown = false;
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -68,6 +69,22 @@ async function persist({ rerender = true } = {}) {
   return result;
 }
 
+function updateLiveClock() {
+  const clock = $('#live-clock');
+  if (!clock) return;
+  const now = new Date();
+  clock.textContent = new Intl.DateTimeFormat(undefined, {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).format(now);
+  clock.dateTime = now.toISOString();
+}
+
+function startLiveClock() {
+  clearInterval(liveClockInterval);
+  updateLiveClock();
+  liveClockInterval = setInterval(updateLiveClock, 1000);
+}
+
 function applyTheme() {
   document.documentElement.dataset.theme = state.settings.theme || 'system';
   document.documentElement.classList.toggle('compact', Boolean(state.settings.compact));
@@ -109,15 +126,30 @@ function setMenuOpen(open) {
     scrim?.setAttribute('aria-hidden', 'true');
     if (scrim) scrim.tabIndex = -1;
   }
+
   const visible = mobile ? menuOpen : desktopSidebarOpen;
+  // Keep a single visible toggle: the top-bar control opens a closed sidebar;
+  // the control inside the sidebar closes it once it is open.
+  document.body.classList.toggle('sidebar-visible', visible);
   $$('[data-action="toggle-menu"]').forEach(button => {
     button.setAttribute('aria-expanded', String(visible));
     button.setAttribute('aria-label', visible ? 'Hide sidebar' : 'Show sidebar');
     button.setAttribute('title', visible ? 'Hide sidebar' : 'Show sidebar');
   });
+  const topbarToggle = $('.topbar .sidebar-toggle');
+  if (topbarToggle) {
+    topbarToggle.hidden = visible;
+    topbarToggle.tabIndex = visible ? -1 : 0;
+    topbarToggle.setAttribute('aria-hidden', String(visible));
+  }
   const closeButton = $('.sidebar-close');
-  closeButton?.setAttribute('aria-label', 'Hide sidebar');
-  closeButton?.setAttribute('title', 'Hide sidebar');
+  if (closeButton) {
+    closeButton.hidden = !visible;
+    closeButton.tabIndex = visible ? 0 : -1;
+    closeButton.setAttribute('aria-hidden', String(!visible));
+    closeButton.setAttribute('aria-label', 'Hide sidebar');
+    closeButton.setAttribute('title', 'Hide sidebar');
+  }
 }
 
 function toggleSidebar() {
@@ -125,11 +157,42 @@ function toggleSidebar() {
   setMenuOpen(!visible);
 }
 
+function resetSectionScroll() {
+  const root = document.documentElement;
+  const previousScrollBehavior = root.style.scrollBehavior;
+  root.style.scrollBehavior = 'auto';
+  const targets = [...new Set([
+    document.scrollingElement,
+    root,
+    document.body,
+    $('.main'),
+    $('#page-content'),
+  ].filter(Boolean))];
+
+  const reset = () => {
+    targets.forEach(element => {
+      if (!element.isConnected && element !== document.scrollingElement) return;
+      element.scrollTop = 0;
+      element.scrollLeft = 0;
+    });
+    window.scrollTo(0, 0);
+  };
+
+  reset();
+  // A second pass after layout prevents the previous section's scroll offset
+  // from being restored when the newly rendered section changes page height.
+  requestAnimationFrame(() => {
+    reset();
+    root.style.scrollBehavior = previousScrollBehavior;
+  });
+}
+
 async function navigate(to) {
   page = to;
   state.ui.activePage = to;
   if (mobileSidebarLayout()) setMenuOpen(false);
   await persist();
+  resetSectionScroll();
 }
 
 
@@ -142,16 +205,8 @@ function syncViewportLayout() {
     document.documentElement.style.setProperty('--xenlyf-viewport-height', `${viewportHeight}px`);
 
     if (mobileSidebarLayout()) {
-      document.body.classList.remove('sidebar-collapsed');
-      if (menuOpen) setMenuOpen(false);
-      else {
-        document.body.classList.remove('menu-open');
-        $('#sidebar')?.classList.remove('open');
-        const scrim = $('.sidebar-scrim');
-        scrim?.classList.remove('visible');
-        scrim?.setAttribute('aria-hidden', 'true');
-        if (scrim) scrim.tabIndex = -1;
-      }
+      // A desktop sidebar-open state must not leak into the mobile drawer state.
+      setMenuOpen(false);
     } else {
       document.body.classList.remove('menu-open');
       setMenuOpen(desktopSidebarOpen);
@@ -1031,6 +1086,7 @@ async function init() {
   document.body.innerHTML=renderShell(state,page);
   syncViewportLayout();
   render();
+  startLiveClock();
   setMenuOpen(mobileSidebarLayout() ? false : desktopSidebarOpen);
   if(state.timer?.running)startTimerLoop();
   startTaskReminderLoop();

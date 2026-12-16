@@ -1,4 +1,4 @@
-# XENLYF 3.3.1
+# XENLYF 3.3.3
 ## Guided onboarding
 
 On a first visit with an empty workspace, XENLYF opens a six-screen wizard rather than presenting one long setup form:

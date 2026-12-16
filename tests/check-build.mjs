@@ -25,7 +25,20 @@ assert.match(html, /Content-Security-Policy/);
 assert.match(html, /XENLYF 3\.3/);
 assert.equal(manifest.name.startsWith('XENLYF 3.3'), true);
 assert.equal(manifest.display, 'standalone');
-assert.match(sw, /xenlyf-shell-v3\.3\.1/);
+assert.match(sw, /xenlyf-shell-v3\.3\.3/);
+assert.match(views, /id=\"live-clock\" class=\"top-clock\"/);
+assert.doesNotMatch(views, /class=\"top-date\"/);
+assert.match(app, /function startLiveClock\(\)/);
+assert.match(app, /setInterval\(updateLiveClock, 1000\)/);
+assert.match(app, /function resetSectionScroll\(\)/);
+assert.match(app, /resetSectionScroll\(\);/);
+assert.match(app, /requestAnimationFrame\(\(\) => \{/);
+assert.match(app, /topbarToggle\.hidden = visible/);
+assert.match(app, /closeButton\.hidden = !visible/);
+assert.match(css, /overflow-y:auto; overflow-x:clip;/);
+assert.match(css, /\.topbar \.sidebar-toggle\[hidden\].*display:none !important/);
+assert.match(css, /body\.sidebar-visible \.topbar \.sidebar-toggle \{ display:none !important; \}/);
+assert.match(css, /\.sidebar::-webkit-scrollbar:horizontal \{ height:0; \}/);
 
 // In-app Guide entry points and updated explanations.
 assert.match(views, /data-action="open-help-menu"[^>]*aria-label="Help contents"/);
@@ -210,7 +223,7 @@ assert.match(app, /function toggleSidebar\(\)/);
 assert.match(app, /desktopSidebarOpen/);
 assert.match(app, /if\s*\(mobileSidebarLayout\(\)\)\s*setMenuOpen\(false\)/);
 assert.match(css, /body\.sidebar-collapsed \.sidebar/);
-assert.match(css, /\.sidebar-close \{ display:none; flex:none; \}/);
+assert.match(css, /\.sidebar-close \{ display:grid; flex:none; \}/);
 assert.match(css, /\.sidebar-close \{ display:grid; position:relative; z-index:3; \}/);
 assert.doesNotMatch(css, /close-icon-(desktop|mobile)/);
 assert.match(views, /Repeat week next week/);
@@ -221,7 +234,7 @@ assert.match(app, /Weekly outcomes are not copied/);
 
 assert.match(app, /state\.settings=\{theme:'system',reminders:false,reminderLeadMinutes:10,remindedTasks:\[\],compact:false,showWeekends:true,reviewDailyCapacity:22\}/);
 assert.match(css, /\.sidebar-scrim\.visible \{ opacity:1; visibility:visible; pointer-events:auto;/);
-assert.match(css, /\.sidebar-toggle \{ position:relative; z-index:42; touch-action:manipulation; \}/);
+assert.match(css, /\.topbar \.sidebar-toggle \{ display:grid; position:relative; z-index:42; touch-action:manipulation; \}/);
 
 // Adaptive retrieval: same-day + next-day, then FSRS-7 quality-based updates and capacity queue.
 for (const source of [app, data, views]) assert.match(source, /FSRS-7/);
@@ -331,10 +344,10 @@ assert.match(app, /visualViewport\?\.addEventListener\('resize'/);
 assert.match(app, /orientationchange/);
 assert.match(css, /--xenlyf-viewport-height/);
 assert.match(css, /min-height:100dvh/);
-assert.match(css, /overflow-y:auto; overscroll-behavior:contain; scrollbar-gutter:stable/);
+assert.match(css, /overflow-y:auto; overflow-x:clip; overscroll-behavior-y:contain; scrollbar-gutter:stable/);
 assert.match(css, /\.topbar-right \{ flex:1 1 auto; justify-content:flex-end; \}/);
 assert.match(css, /@media \(max-width:1100px\)/);
-assert.match(css, /\.crumb,.top-date \{ display:none; \}/);
+assert.match(css, /\.crumb \{ display:none; \}/);
 assert.match(css, /max-width:240px; min-width:130px; flex:0 1 240px/);
 assert.match(css, /@supports not \(overflow: clip\)/);
 

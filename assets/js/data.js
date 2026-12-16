@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.3.1';
+export const APP_VERSION = '3.3.3';
 export const STORAGE_SCHEMA = 6;
 
 export const LECTURE_COUNT_MODES = [

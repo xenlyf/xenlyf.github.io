@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.3.3 — Reliable sidebar state and section navigation
+
+- Made sidebar toggle visibility state-driven: when the sidebar is open, only the close control inside it is shown; the top-bar toggle is hidden and removed from keyboard navigation. When the sidebar is closed, the top-bar opener is available.
+- Kept the sidebar vertically scrollable while clipping horizontal overflow and suppressing horizontal scrollbar rendering.
+- Made section navigation reset the document, main area and page-content scroll positions immediately and again after the next layout frame, overriding smooth-scroll restoration for that transition.
+- Retained the top-bar live local clock (hours, minutes and seconds) in place of the repeated date; the date remains in Today.
+- Updated app and service-worker cache versions to 3.3.3. No data migration is required.
+
+## 3.3.2 — Navigation and top-bar refinements
+
+- Replaced the redundant top-bar date with a live local clock that updates every second and includes seconds.
+- Moved the desktop sidebar close control into the sidebar. The top-bar toggle is shown only while the desktop sidebar is collapsed; on mobile it remains available to open the drawer and is hidden while the drawer is open.
+- Prevented horizontal overflow in the sidebar so it no longer shows a bottom horizontal scrollbar.
+- Reset the page and content scroll positions after section navigation so every section opens at the top.
+- Bumped application and service-worker cache metadata to 3.3.2; no data migration is required.
+
 ## 3.3.1 — Expanded study method guide
 
 - Reworked **How to study effectively** so learning can start from prerequisite repair, a worked example, prescribed reading, a diagram or a lecture—not only video watching.

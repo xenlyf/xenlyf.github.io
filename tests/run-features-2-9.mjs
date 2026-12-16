@@ -55,7 +55,7 @@ assert.ok(!app.includes('Reviews due'), 'no review notification text');
 assert.ok(!app.includes('onboardFocus'), 'onboarding has no Current Focus field');
 assert.ok(!/Current focus/i.test(app), 'no Current focus label in app.js');
 assert.match(css, /body\.menu-open \.sidebar-toggle\s*\{[^}]*visibility:hidden/, 'topbar toggle hidden while mobile drawer is open');
-assert.match(css, /\.sidebar-close \{ display:none; flex:none; \}/);
+assert.match(css, /\.sidebar-close \{ display:grid; flex:none; \}/);
 assert.doesNotMatch(css, /close-icon-(desktop|mobile)/);
 
 // ---- Guide ----------------------------------------------------------------
