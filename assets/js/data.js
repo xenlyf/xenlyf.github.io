@@ -1,4 +1,4 @@
-export const APP_VERSION = '2.8.2';
+export const APP_VERSION = '3.3.1';
 export const STORAGE_SCHEMA = 6;
 
 export const LECTURE_COUNT_MODES = [
@@ -545,11 +545,11 @@ export function defaultState() {
     schema: STORAGE_SCHEMA,
     version: APP_VERSION,
     profile: { name: '', focus: '', startOfWeek: 'monday' },
-    settings: { theme: 'system', reminders: false, compact: false, showWeekends: true, reviewDailyCapacity: 22 },
+    settings: { theme: 'system', reminders: false, reminderLeadMinutes: 10, remindedTasks: [], compact: false, showWeekends: true, reviewDailyCapacity: 22 },
     academicStages: [], subjects: [], chapters: [], lectures: [], recalls: [], practices: [], reviews: [],
     exams: [], testResults: [], chapterExamMappings: [], sessions: [], tasks: [], weeklyGoals: [], goals: [], reflections: [],
     vision: [], habits: [], habitLogs: [], observations: [], problems: [],
-    principleLogs: [], timer: { running: false, startedAt: null, elapsedBeforeStart: 0, subjectId: '', chapterId: '', lectureId: '', activity: 'general' },
+    principleLogs: [], timer: { running: false, startedAt: null, elapsedBeforeStart: 0, subjectId: '', chapterId: '', lectureId: '', taskId: '', taskTitle: '', activity: 'general' },
     ui: { activePage: 'today', onboardingDismissed: false, onboardingStarted: false, onboardingStep: 0, matrixFilters: { mode: 'exam', examId: '', subjectId: '', stage: 'all', mappingStatus: 'all', query: '', compareExamIds: [], limit: 30 } },
   };
 }
@@ -707,15 +707,20 @@ export function normaliseState(input) {
     limit: Math.max(30, Math.min(300, Number(rawMatrixFilters.limit) || 30)),
   };
   base.settings.reviewDailyCapacity = Math.max(5, Math.min(60, Number(base.settings.reviewDailyCapacity) || 22));
+  base.settings.reminderLeadMinutes = reminderLeadMinutes(base.settings);
+  base.settings.remindedTasks = Array.isArray(base.settings.remindedTasks) ? base.settings.remindedTasks.filter(k => typeof k === 'string').slice(-200) : [];
+  const validReviewIds = new Set(base.reviews.map(review => review.id));
   base.tasks = base.tasks.map(task => {
     const legacy = task.recurring && task.recurring !== 'none' ? task.recurring : 'none';
     const rawRule = task.recurrence || { frequency: legacy, interval: 1, weekdays: [], until: '', maxOccurrences: 0, occurrenceNumber: 1 };
     const frequency = ['none','daily','weekly','weekdays','custom','monthly'].includes(rawRule.frequency) ? rawRule.frequency : 'none';
-    return { ...task, startTime: task.startTime || '', endTime: task.endTime || '', recurrence: { frequency, interval: Math.max(1, Math.min(52, Number(rawRule.interval) || 1)), weekdays: Array.isArray(rawRule.weekdays) ? rawRule.weekdays.map(Number).filter(day => Number.isInteger(day) && day >= 0 && day <= 6) : [], until: rawRule.until || '', maxOccurrences: Math.max(0, Number(rawRule.maxOccurrences) || 0), occurrenceNumber: Math.max(1, Number(rawRule.occurrenceNumber) || 1), anchorDay: Math.max(1, Math.min(31, Number(rawRule.anchorDay) || parseDate(task.date)?.getDate() || 1)) }, recurring: frequency };
+    return { ...task, completeLinkedLecture: task.completeLinkedLecture === true, reviewId: validReviewIds.has(task.reviewId) ? task.reviewId : '', startTime: task.startTime || '', endTime: task.endTime || '', recurrence: { frequency, interval: Math.max(1, Math.min(52, Number(rawRule.interval) || 1)), weekdays: Array.isArray(rawRule.weekdays) ? rawRule.weekdays.map(Number).filter(day => Number.isInteger(day) && day >= 0 && day <= 6) : [], until: rawRule.until || '', maxOccurrences: Math.max(0, Number(rawRule.maxOccurrences) || 0), occurrenceNumber: Math.max(1, Number(rawRule.occurrenceNumber) || 1), anchorDay: Math.max(1, Math.min(31, Number(rawRule.anchorDay) || parseDate(task.date)?.getDate() || 1)) }, recurring: frequency };
   });
   const lectureDates = new Map(base.lectures.map(item => [item.id, item.completedAt || dateKey(item.createdAt) || todayKey()]));
   base.reviews = base.reviews.map(review => ({ ...review, phase: review.phase || 'legacy', learningDate: review.learningDate || lectureDates.get(review.lectureId) || dateKey(review.createdAt) || dateKey(review.dueDate), targetDate: review.targetDate || review.dueDate, intervalDays: Math.max(0, Number(review.intervalDays) || 0) }));
   if (!['system','light','dark','dracula','catppuccin','amoled'].includes(base.settings.theme)) base.settings.theme = 'system';
+  base.timer.taskId = typeof base.timer.taskId === 'string' ? base.timer.taskId : '';
+  base.timer.taskTitle = typeof base.timer.taskTitle === 'string' ? base.timer.taskTitle : '';
   if (typeof base.timer.running !== 'boolean') base.timer.running = false;
   if (base.timer.running && (!Number.isFinite(Number(base.timer.startedAt)) || !Number.isFinite(Number(base.timer.elapsedBeforeStart || 0)))) {
     base.timer.running = false; base.timer.startedAt = null; base.timer.elapsedBeforeStart = 0;
@@ -791,4 +796,34 @@ export function currentTimerMs(state) {
 
 export function dayStudyMs(state, date = todayKey()) {
   return sum(state.sessions.filter(s => dateKey(s.date) === date), 'durationMs');
+}
+
+
+// ---- Planner task reminders -------------------------------------------------
+// Only Planner tasks with a start time are ever reminded. Automatically
+// scheduled spaced reviews are never included.
+export function reminderLeadMinutes(settings) {
+  const n = Math.round(Number(settings?.reminderLeadMinutes));
+  return Number.isFinite(n) && n >= 1 && n <= 180 ? n : 10;
+}
+
+export function dueTaskReminders(state, now = new Date()) {
+  if (!state?.settings?.reminders) return [];
+  const lead = reminderLeadMinutes(state.settings);
+  const today = todayKey(now);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const done = new Set(state.settings.remindedTasks || []);
+  return (state.tasks || []).filter(task => {
+    if (task.done || task.reviewId || task.date !== today || !/^\d{2}:\d{2}$/.test(task.startTime || '')) return false;
+    const [h, m] = task.startTime.split(':').map(Number);
+    const start = h * 60 + m;
+    return nowMin >= start - lead && nowMin < start && !done.has(taskReminderKey(task));
+  }).map(task => {
+    const [h, m] = task.startTime.split(':').map(Number);
+    return { task, minutesLeft: h * 60 + m - nowMin, key: taskReminderKey(task) };
+  });
+}
+
+export function taskReminderKey(task) {
+  return `${task.id}|${task.date}|${task.startTime}`;
 }

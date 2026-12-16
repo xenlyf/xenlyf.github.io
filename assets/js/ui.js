@@ -76,7 +76,7 @@ export function openModal({ title, subtitle = '', content, submitLabel = 'Save',
       const result = await onSubmit(new FormData(form), form);
       if (result !== false) closeModal();
     } catch (error) {
-      toast(error.message || 'Something went wrong.', 'error');
+      if (!error.xenlyfSaveNotified) toast(error.message || 'Something went wrong.', 'error');
       button.disabled = false;
     }
   });

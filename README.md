@@ -1,10 +1,10 @@
-# XENLYF 2.8.2
+# XENLYF 3.3.1
 ## Guided onboarding
 
 On a first visit with an empty workspace, XENLYF opens a six-screen wizard rather than presenting one long setup form:
 
 1. **Welcome** — explains the setup and how to resume or skip it.
-2. **Profile** — optional name, current focus and theme.
+2. **Profile** — optional name and theme (there is no Current Focus field).
 3. **Subjects** — add subjects one per line. The PCMB + English list is an editable suggestion; existing subjects are preserved and duplicate names are ignored.
 4. **Academic stages** — optionally create your own stage names, one per line. No fixed stages are imposed.
 5. **First chapter** — optionally create one chapter under a subject and assign a user-defined stage.
@@ -16,6 +16,23 @@ Onboarding intentionally does not require users to enter every exam, goal, chapt
 
 
 A local-first personal operating system for structured learning, execution, reflection, and long-term direction.
+
+## 3.3.0 — Reliable records, connected workflows and useful feedback
+
+### Reliable records
+
+Every user action saves a state snapshot through a serial write queue. IndexedDB is the primary store; a timestamped localStorage fallback is used if IndexedDB is unavailable. XENLYF reports a save failure instead of silently showing an empty workspace when existing data cannot be read or both storage paths fail. A fallback warning is shown so the user can export a backup. This remains local browser storage, not cloud sync.
+
+### Connected workflows
+
+- Link a Planner task to a subject, chapter and lecture. **Prepare linked study session** opens Study Time with those records and the originating task preselected. Starting the timer remains a deliberate action; saved timer and manual sessions retain the task reference and title.
+- A task can optionally be configured to complete its linked lecture when the task is completed. This is off by default. Only enable it when the task means the lecture itself is finished; enabling it schedules the initial same-day and next-day recall sequence when no pending sequence exists.
+- A Review can be added to Planner as a linked task. The task can only be completed by submitting the retrieval form with a recall-quality rating, not by ticking a generic checkbox. Review-linked tasks do not send task-start reminders.
+- **Record Practice** is available from Learning and lecture actions. It validates question counts and learning links. A retry creates a new attempt linked to the original record rather than overwriting it.
+
+### Useful feedback
+
+Learning surfaces common recorded mistake categories, repeated chapter/category patterns (after at least two matching records), recent solve-rate trends, due retries and linked retry outcomes. These are descriptive signals from user-entered records; they are not diagnoses or guaranteed predictions of exam performance. When a practice retry is due and no spaced review is due, Today may recommend it as the next action.
 
 ## Start using it
 
@@ -128,7 +145,7 @@ The app uses relative asset paths and a relative PWA scope, so it can run from a
 ## Privacy and limitations
 
 - Data stays in the current browser profile and origin. There is no account, cloud sync, or automatic remote backup.
-- Browser reminders are checked when the app opens; they are not guaranteed background or exact-time alarms.
+- Task reminders (5 min, 10 min or a custom 1–180 min lead) fire only for Planner tasks that have a start time, and only while XENLYF is open in a tab or installed app. Reviews never trigger reminders. They are not guaranteed background alarms.
 - FSRS-7 uses published default weights and a fixed 90% target; the app does not optimise those weights from personal review history.
 - Daily queue capacity is a soft load-balancing target for adaptive reviews. Reviews may exceed it when an exam deadline leaves no later pre-exam day.
 - The suggested time slot uses a general 07:00–22:00 window, not a personal calendar, and does not know external commitments.
@@ -174,3 +191,59 @@ Academic stage reorder controls now have dedicated click handlers, visible up/do
 ## Window resizing and fullscreen
 
 XENLYF recalculates its viewport height after browser fullscreen changes, window resizing, orientation changes, page restoration and visual-viewport updates. The sidebar becomes independently scrollable when the available window height is short. At narrower desktop widths the top bar hides secondary breadcrumb/date text and constrains the search field so the help and settings controls remain visible; on phones the date is hidden so the search and action buttons fit. Wide tables scroll inside their own containers instead of widening the whole page.
+
+
+
+## Connected records and useful feedback (3.3.0)
+
+### Planner → Learning → Study Time
+
+- A Planner task may be linked to a subject, chapter and lecture. Use **Prepare linked study session** to open Study Time with those records preselected; the timer does not start until you press Start.
+- A saved timer or manual study session can retain its originating Planner task. Recent sessions display the task title so time spent can be traced back to the plan.
+- When creating or editing a normal Planner task, you may explicitly enable **Completing this task also completes the linked lecture**. This is opt-in. Marking that task complete marks the linked lecture complete and creates its initial same-day / next-day retrieval sequence if one is not already pending. It does not silently mark lectures complete by default.
+- If you change the subject, chapter or lecture in the Study Time controls, the originating task link is cleared so the session is not incorrectly attributed to the earlier task.
+
+### Reviews → Planner
+
+- On a review item, select **Add to Planner** to reserve a task/time block for that exact review. The task links back to the review and its lecture.
+- A linked review task cannot be completed with a generic checkbox. Use **Start review**, retrieve from memory, and submit a recall-quality rating. Completing that retrieval marks the linked Planner task complete.
+- Review-linked tasks are deliberately excluded from task-start notifications; the review queue itself remains visible in Today and Reviews.
+
+### Question practice → feedback
+
+- **Record practice** is available from Learning and from a lecture's action menu. Entries validate subject/chapter/lecture relationships and ensure solved questions do not exceed attempted questions.
+- Log an optional mistake category, what went wrong, a correction plan and a retry date. Selecting **Record retry** creates a new attempt linked to the original record; it does not overwrite the original.
+- Learning feedback reports recorded mistake categories, repeated chapter/category patterns (only after at least two records), recent solve-rate trends, retry queue items and linked retry outcomes. These are descriptive signals from the data you entered, not diagnoses or guaranteed predictors of exam performance.
+- When a practice retry is due and no spaced review is due, Today may recommend the retry as the next useful action.
+
+### Save behaviour and recovery
+
+- Each save uses an immutable snapshot and is serialised so rapid successive edits do not all write a later mutable state. IndexedDB is the primary store; a localStorage fallback is used if IndexedDB cannot be opened or written.
+- When both storage paths fail, XENLYF reports that the change was not saved instead of silently claiming success or replacing existing data with an empty workspace. If fallback storage is used, the app warns you to export a JSON backup.
+- Local browser storage is not a backup or cloud sync. Export JSON backups regularly and before replacing deployed files.
+
+## Task reminders (2.9.0)
+
+Settings → Task reminders. Turn on, allow browser notifications, choose 5 minutes, 10 minutes or a custom lead time. Each unfinished Planner task with a start time is reminded once, shortly before its block starts. Automatic reviews are never reminded; add a Planner task if you want time reserved for them. If notification permission is denied, an in-app message is shown instead while the app is open.
+
+## Help contents
+
+The help button in the top bar opens a table of contents. Guide & help also begins with a table of contents, a "How the review system works" section (FSRS-7 default parameters, 90% target retention) and a "Task reminders" section.
+
+## Study method guide (3.3.1)
+
+Guide & help includes an expanded *How to study effectively* section. It is not lecture-only: it explains how to choose a starting method, check prerequisites, learn actively from different sources, retrieve and revisit material, and apply subject-specific approaches for Mathematics, Physics, Chemistry, Biology and English. A separate question-solving loop covers independent attempts, error diagnosis, reconstruction, transfer practice and delayed retries. Four flexible exam-preparation phases and an illustrative 60-minute focused study block help translate the method into a workable plan. The section describes what XENLYF records in Learning, Planner, Study Time and Reviews, and distinguishes strong learning evidence from context-dependent techniques and practical rules of thumb.
+
+
+## 2.9.2 navigation control
+
+The desktop top-bar and mobile in-drawer sidebar controls use the same minimal panel/sidebar glyph. The icon does not change into an X or hamburger when the drawer opens. Only one sidebar control is visible at a time on mobile: the top-bar control while closed, then the matching in-drawer control while open. Desktop uses the top-bar control; the extra in-sidebar control is hidden there.
+
+
+## 3.0.0 — Connected learning, records and feedback
+
+- Restored the missing question-practice form. Practice records validate subject/chapter/lecture relationships and whole-number attempted, solved and remaining counts; solved cannot exceed attempted. Records can be edited or deleted.
+- Added mistake categories (concept, calculation, formula, method, misread, careless, time pressure, other), a correction field and optional retry date. Learning shows recent records, common recorded difficulty categories and due retry prompts. These are descriptive summaries, not automated diagnoses.
+- Planner tasks can optionally link to a subject, chapter and lecture. A linked task exposes a Start linked study session action that opens Study Time with the linked learning records preselected; the user starts the timer explicitly.
+- Chapters can optionally list prerequisite chapters from the same subject. Self-links and circular prerequisite chains are rejected.
+- Existing task, chapter and practice records remain valid; new fields are optional. No storage schema bump is required.

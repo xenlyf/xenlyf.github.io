@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xenlyf-shell-v2.8.2';
+const CACHE_NAME = 'xenlyf-shell-v3.3.1';
 const APP_SHELL = [
   './',
   './index.html',

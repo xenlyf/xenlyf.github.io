@@ -9,7 +9,7 @@ import {
 import { renderPage, renderShell } from '../assets/js/views.js';
 
 const state = defaultState();
-assert.equal(APP_VERSION, '2.8.2');
+assert.equal(APP_VERSION, '3.3.1');
 const onboardingDefaults = defaultState();
 assert.equal(onboardingDefaults.ui.onboardingStep, 0);
 assert.equal(onboardingDefaults.ui.onboardingStarted, false);

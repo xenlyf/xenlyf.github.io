@@ -1,13 +1,13 @@
 import { loadState, saveState, clearState } from './db.js';
 import {
   defaultState, normaliseState, createId, todayKey, addDays, formatDate, formatDuration, sortAcademicStages, chapterLectureCountMode,
-  currentTimerMs, dueReviews, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams,
+  currentTimerMs, dueReviews, dueTaskReminders, reminderLeadMinutes, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams,
   createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews, normalizeReviewQuality, nextTaskDate, taskTimeConflict, suggestNextTimeSlot, copyOneOffTasksToNextWeek, reorderAcademicStages, escapeHTML as e,
 } from './data.js';
 import {
   openModal, closeModal, toast, field, selectOptions, confirmDialog, actionButton, icon,
 } from './ui.js';
-import { renderShell, renderPage } from './views.js';
+import { renderShell, renderPage, guideTocMarkup } from './views.js';
 
 let state;
 let page = 'today';
@@ -18,6 +18,7 @@ let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
 let weekOffset = 0;
 let timerInterval = null;
 let saveQueue = Promise.resolve();
+let fallbackStorageNoticeShown = false;
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const val = (fd, key) => String(fd.get(key) ?? '').trim();
@@ -46,9 +47,25 @@ const subjectCheckboxes = (selected = [], coverage = {}) => {
 const lecturesSelect = (selected = '') => field('Lecture', 'lectureId', selected, 'select', { options: selectOptions(state.lectures.map(l => ({ id: l.id, name: `${subject(chapter(l.chapterId)?.subjectId)?.name || 'Subject'} · ${chapter(l.chapterId)?.name || 'Chapter'} · ${l.title}` }))) });
 
 async function persist({ rerender = true } = {}) {
-  saveQueue = saveQueue.catch(() => {}).then(() => saveState(state));
-  await saveQueue;
+  // Snapshot at the moment of the action. Queued writes must not all serialize a
+  // later mutable state object, or fast consecutive edits can blur save ordering.
+  let snapshot;
+  try { snapshot = JSON.parse(JSON.stringify(state)); }
+  catch (error) { throw new Error(`This change could not be prepared for saving: ${error.message}`); }
+  saveQueue = saveQueue.catch(() => {}).then(() => saveState(snapshot));
+  let result;
+  try { result = await saveQueue; }
+  catch (error) {
+    toast('Save failed. Your current page is still open, but this change is not confirmed as saved. Export a backup before closing.', 'error');
+    error.xenlyfSaveNotified = true;
+    throw error;
+  }
+  if (result?.storage === 'localStorage' && !fallbackStorageNoticeShown) {
+    fallbackStorageNoticeShown = true;
+    toast('Saved using browser fallback storage because IndexedDB was unavailable. Export a JSON backup soon.', 'error');
+  }
   if (rerender) render();
+  return result;
 }
 
 function applyTheme() {
@@ -208,7 +225,7 @@ function chapterForm(subjectId, existing = null) {
   const totalValue=countMode==='known' ? existing?.totalLectures : (existing?.lastKnownTotal ?? '');
   openModal({
     title:existing?'Edit chapter':'Add chapter', subtitle:`Inside ${sub.name}`,
-    content:`${field('Chapter name','name',existing?.name||'','text',{required:true,placeholder:'e.g. Trigonometry'})}${field('Academic stage','academicStage',existing?.academicStage||'unassigned','select',{options:stageOptions,hint:stages.length?'Choose one of your own stages. Stage describes where the concept belongs in your learning path, independently of its exam mappings.':'You have not created any academic stages yet. Leave this unassigned for now or create your own stage below.'})}<div class="field-inline-action"><button type="button" class="text-button" data-action="manage-academic-stages">${icon('layers',13)} Manage / create stages</button></div>${field('Lecture-count approach','lectureCountMode',countMode,'select',{options:[{value:'known',label:'Known total'},{value:'unknown',label:'Unknown for now'},{value:'flexible',label:'Flexible / no fixed total'}]})}<div id="chapter-total-config">${field('Total planned lectures','totalLectures',totalValue??'','number',{min:1,step:1,placeholder:'e.g. 12'})}</div><p class="field-hint" id="chapter-count-mode-help"></p>${field('Important notes','notes',existing?.notes||'','textarea')}`,
+    content:`${field('Chapter name','name',existing?.name||'','text',{required:true,placeholder:'e.g. Trigonometry'})}${field('Academic stage','academicStage',existing?.academicStage||'unassigned','select',{options:stageOptions,hint:stages.length?'Choose one of your own stages. Stage describes where the concept belongs in your learning path, independently of its exam mappings.':'You have not created any academic stages yet. Leave this unassigned for now or create your own stage below.'})}<div class="field-inline-action"><button type="button" class="text-button" data-action="manage-academic-stages">${icon('layers',13)} Manage / create stages</button></div>${field('Lecture-count approach','lectureCountMode',countMode,'select',{options:[{value:'known',label:'Known total'},{value:'unknown',label:'Unknown for now'},{value:'flexible',label:'Flexible / no fixed total'}]})}<div id="chapter-total-config">${field('Total planned lectures','totalLectures',totalValue??'','number',{min:1,step:1,placeholder:'e.g. 12'})}</div><p class="field-hint" id="chapter-count-mode-help"></p>${(()=>{const candidates=state.chapters.filter(item=>item.id!==existing?.id&&item.subjectId===sub.id);return candidates.length?`<fieldset class="field multi-check-field"><legend>Prerequisite chapters (optional)</legend><div class="multi-check-list">${candidates.map(item=>`<label class="multi-check-option"><input type="checkbox" name="prerequisiteIds" value="${e(item.id)}" ${(existing?.prerequisiteIds||[]).includes(item.id)?'checked':''}><span>${e(item.name)}</span></label>`).join('')}</div><small class="field-hint">Choose chapters that should be understood before this one. Keep this list short and meaningful.</small></fieldset>`:''})()}${field('Important notes','notes',existing?.notes||'','textarea')}`,
     onSubmit:async fd=>{
       const name=val(fd,'name');if(!name)throw new Error('Add a chapter name.');
       const lectureCountMode=val(fd,'lectureCountMode')||'unknown';
@@ -226,7 +243,7 @@ function chapterForm(subjectId, existing = null) {
       } else if(existing&&chapterLectureCountMode(existing)==='known') {
         lastKnownTotal=existing.totalLectures;
       }
-      const values={name,academicStage,lectureCountMode,totalLectures,lastKnownTotal,notes:val(fd,'notes')};
+      const prerequisiteIds=[...new Set(fd.getAll('prerequisiteIds').map(String))];if(prerequisiteIds.includes(existing?.id))throw new Error('A chapter cannot be its own prerequisite.');const allowedPrerequisites=new Set(state.chapters.filter(item=>item.id!==existing?.id&&item.subjectId===sub.id).map(item=>item.id));if(prerequisiteIds.some(id=>!allowedPrerequisites.has(id)))throw new Error('Choose valid prerequisite chapters from this subject.');const reaches=(from,target,seen=new Set())=>{if(from===target)return true;if(seen.has(from))return false;seen.add(from);const node=state.chapters.find(item=>item.id===from);return (node?.prerequisiteIds||[]).some(next=>reaches(next,target,seen));};if(existing&&prerequisiteIds.some(id=>reaches(id,existing.id)))throw new Error('This prerequisite would create a circular dependency.');const values={name,academicStage,lectureCountMode,totalLectures,lastKnownTotal,prerequisiteIds,notes:val(fd,'notes')};
       if(existing)Object.assign(existing,values);
       else state.chapters.push({id:createId('ch'),subjectId:sub.id,...values,createdAt:new Date().toISOString()});
       await persist();toast(existing?'Chapter updated.':'Chapter added.');
@@ -297,6 +314,9 @@ function completeReviewRecord(review, {quality, remembered='', forgotten='', not
   const recall = { id:createId('rec'), lectureId:review.lectureId, date, quality:normalized, attempts, remembered, forgotten, nextNote:notes, createdAt:new Date().toISOString(), sourceReviewId:review.id };
   state.recalls.push(recall);
   const next = scheduleAfterReview(state, review, normalized, date);
+  // A review scheduled as a Planner task is complete only after its retrieval
+  // result is recorded, never from the task checkbox alone.
+  state.tasks.filter(task => task.reviewId === review.id).forEach(task => { task.done = true; task.completedAt = date; });
   rebalanceAdaptiveReviews(state, date);
   return next;
 }
@@ -313,9 +333,71 @@ function recallForm(lectureId) {
   }});
 }
 
+function practiceForm({ lectureId = '', existing = null, retryFromId = '' } = {}) {
+  const retrySource = state.practices.find(item => item.id === retryFromId) || null;
+  const linkedLecture = lecture(lectureId || existing?.lectureId || retrySource?.lectureId);
+  const linkedChapter = chapter(existing?.chapterId || retrySource?.chapterId || linkedLecture?.chapterId);
+  const selectedSubject = existing?.subjectId || retrySource?.subjectId || linkedChapter?.subjectId || '';
+  const categoryOptions = [
+    { value: 'concept', label: 'Conceptual misunderstanding' },
+    { value: 'calculation', label: 'Calculation / arithmetic error' },
+    { value: 'formula', label: 'Forgotten formula or fact' },
+    { value: 'method', label: 'Wrong method / approach' },
+    { value: 'misread', label: 'Misread the question' },
+    { value: 'careless', label: 'Careless execution' },
+    { value: 'time', label: 'Time pressure' },
+    { value: 'other', label: 'Other / not sure' },
+  ];
+  const chapterOptions = state.chapters.filter(item => !selectedSubject || item.subjectId === selectedSubject).map(item => ({ id: item.id, name: item.name }));
+  const lectureOptions = state.lectures.filter(item => !linkedChapter || item.chapterId === linkedChapter.id).map(item => ({ id: item.id, name: lectureLabel(item, state) }));
+  openModal({
+    title: existing ? 'Edit question practice' : retrySource ? 'Record retry attempt' : 'Record question practice',
+    subtitle: retrySource ? `New attempt linked to ${retrySource.setName || 'the earlier practice record'}. The original attempt will remain in your history.` : 'Record what you attempted, what you solved, and what needs another attempt.',
+    wide: true,
+    content: `${dateInput(existing?.date || todayKey())}${field('Subject','subjectId',selectedSubject,'select',{options:selectOptions(state.subjects),required:true})}${field('Chapter (optional)','chapterId',linkedChapter?.id||'','select',{options:selectOptions(chapterOptions)})}${field('Lecture (optional)','lectureId',linkedLecture?.id||'','select',{options:selectOptions(lectureOptions)})}${field('Practice set / source','setName',existing?.setName||retrySource?.setName||'','text',{placeholder:'e.g. Exercise 3, PYQ 2024, worksheet'})}<div class="form-grid">${field('Questions attempted','attempted',existing?.attempted??1,'number',{min:0,step:1,required:true})}${field('Questions solved','solved',existing?.solved??0,'number',{min:0,step:1,required:true})}${field('Questions remaining in this set','remaining',existing?.remaining??'','number',{min:0,step:1})}</div>${field('Main mistake / difficulty','mistakeCategory',existing?.mistakeCategory||retrySource?.mistakeCategory||'','select',{options:[{value:'',label:'No specific mistake / not classified'},...categoryOptions]})}${field('What went wrong?','mistakeNotes',existing?.mistakeNotes||'','textarea',{placeholder:'Describe the specific error or missing idea.'})}${field('Correction / next attempt plan','correction',existing?.correction||retrySource?.correction||'','textarea',{placeholder:'What will you do differently next time?'})}${field('Retry on (optional)','retryDate',existing?.retryDate||'','date')}${field('General notes','notes',existing?.notes||'','textarea')}${retrySource?`<input type="hidden" name="retryOf" value="${e(retrySource.id)}">`:''}`,
+    onSubmit: async fd => {
+      const subjectId = val(fd,'subjectId');
+      const chapterId = val(fd,'chapterId');
+      const lectureIdValue = val(fd,'lectureId');
+      const ch = chapter(chapterId || lecture(lectureIdValue)?.chapterId);
+      const lec = lecture(lectureIdValue);
+      if (!subject(subjectId)) throw new Error('Choose a valid subject.');
+      if (ch && ch.subjectId !== subjectId) throw new Error('The chapter does not belong to the selected subject.');
+      if (lec && lec.chapterId !== ch?.id) throw new Error('The lecture does not belong to the selected chapter.');
+      const attempted = num(fd,'attempted');
+      const solved = num(fd,'solved');
+      const remainingRaw = val(fd,'remaining');
+      const remaining = remainingRaw === '' ? null : num(fd,'remaining');
+      if (!Number.isInteger(attempted) || !Number.isInteger(solved) || (remaining !== null && !Number.isInteger(remaining))) throw new Error('Question counts must be whole numbers.');
+      if (solved > attempted) throw new Error('Solved questions cannot exceed attempted questions.');
+      const record = {
+        id: existing?.id || createId('prac'), date: val(fd,'date') || todayKey(), subjectId,
+        chapterId: ch?.id || '', lectureId: lec?.id || '', setName: val(fd,'setName'),
+        attempted, solved, remaining, mistakeCategory: val(fd,'mistakeCategory'),
+        mistakeNotes: val(fd,'mistakeNotes'), correction: val(fd,'correction'),
+        retryDate: val(fd,'retryDate'), notes: val(fd,'notes'), retryOf: val(fd,'retryOf') || existing?.retryOf || '',
+        createdAt: existing?.createdAt || new Date().toISOString(),
+      };
+      if (existing) Object.assign(existing, record); else state.practices.push(record);
+      await persist();
+      toast(existing ? 'Practice record updated.' : 'Question practice saved.');
+    },
+  });
+}
+
 function reviewCompleteForm(id) {
   const r=state.reviews.find(x=>x.id===id);if(!r)return;const l=lecture(r.lectureId);
   openModal({title:'Complete active review',subtitle:`${l?.title||'Lecture'} · retrieve before you reopen notes`,content:`${field('Recall quality','quality','good','select',{options:qualityOptions()})}${field('Concepts retrieved','remembered','','textarea',{placeholder:'What could you explain without looking?'})}${field('Concepts still unclear','forgotten','','textarea',{placeholder:'What needs another attempt?'})}${field('Next review note','notes','','textarea',{placeholder:'What should you test next time?'})}<p class="field-hint">Rate retrieval honestly: Again = could not retrieve; Hard = correct but difficult; Good = correct with normal effort; Easy = fluent and complete. After the same-day and next-day checks, FSRS-7 updates the memory estimate and suggests a future date at a 90% target retrievability. The queue may move older items later when a day is full, but never beyond the nearest linked exam.</p>`,onSubmit:async fd=>{const quality=val(fd,'quality');const next=completeReviewRecord(r,{quality,remembered:val(fd,'remembered'),forgotten:val(fd,'forgotten'),notes:val(fd,'notes'),date:todayKey()});await persist();toast(next?`Review saved. Next suggested review: ${formatDate(next.dueDate)}.`:'Review saved. No further review was scheduled beyond the exam date.');}});
+}
+
+
+function planReviewInPlanner(reviewId) {
+  const review = state.reviews.find(item => item.id === reviewId && !item.completedAt);
+  if (!review) return toast('This review is no longer active.', 'error');
+  const existing = state.tasks.find(task => task.reviewId === reviewId && !task.done);
+  if (existing) return taskForm(existing);
+  const date = review.dueDate < todayKey() ? todayKey() : review.dueDate;
+  return taskForm(null, date, '', review);
 }
 
 function manualReviewForm() {
@@ -327,24 +409,37 @@ function weeklyGoalForm(weekStart) {
   openModal({title:'Add a weekly outcome',subtitle:`Week starting ${formatDate(weekStart,{day:'numeric',month:'short',year:'numeric'})} · keep it to one clear result`,content:`${field('Outcome','title','','text',{required:true,placeholder:'What meaningful result should be true by week end?'})}${field('Why it matters / measure','description','','textarea')}`,onSubmit:async fd=>{const title=val(fd,'title');if(!title)throw new Error('Add a weekly outcome.');state.weeklyGoals.push({id:createId('wgoal'),weekStart,title,description:val(fd,'description'),done:false,createdAt:new Date().toISOString()});await persist();toast('Weekly outcome added.');}});
 }
 
-function taskForm(existing=null, dateOverride='', pillarOverride='') {
+function taskForm(existing=null, dateOverride='', pillarOverride='', reviewOverride=null) {
   const t=existing;
   const oldFrequency=t?.recurrence?.frequency || (t?.recurring && t.recurring!=='none' ? t.recurring : 'none');
   const rule=t?.recurrence || {frequency:oldFrequency,interval:1,weekdays:[],until:'',maxOccurrences:0,occurrenceNumber:1};
   const weekdays=[{value:1,label:'Mon'},{value:2,label:'Tue'},{value:3,label:'Wed'},{value:4,label:'Thu'},{value:5,label:'Fri'},{value:6,label:'Sat'},{value:0,label:'Sun'}];
   const dayChecks=`<div class="field"><span>Repeat on these days (for selected days)</span><div class="weekday-checks">${weekdays.map(day=>`<label class="checkbox-field"><input type="checkbox" name="repeatWeekdays" value="${day.value}" ${rule.weekdays?.includes(day.value)?'checked':''}><span>${day.label}</span></label>`).join('')}</div></div>`;
-  openModal({title:t?'Edit task':'Add a task',subtitle:'Give the action a date, a realistic time block, and an optional repeat rule.',wide:true,content:`${field('Task','title',t?.title||'','text',{required:true,placeholder:'e.g. Solve 20 Mechanics problems'})}${field('Date','date',t?.date||dateOverride||todayKey(),'date',{required:true})}<div class="form-grid">${field('Priority','priority',t?.priority||'medium','select',{options:[{value:'high',label:'High'},{value:'medium',label:'Medium'},{value:'low',label:'Low'}]})}${field('Life pillar','pillar',t?.pillar||pillarOverride,'select',{options:[{value:'',label:'Not assigned'},{value:'rich',label:'Wealth'},{value:'muscular',label:'Strength'},{value:'intelligent',label:'Intelligence'}]})}</div><div class="form-grid">${field('Category','category',t?.category||'','text',{placeholder:'e.g. Study, admin, training'})}${field('Start time (optional)','startTime',t?.startTime||'','time')}</div><div class="reflection-box task-timebox"><h3>Time block</h3><div class="form-grid">${field('End time','endTime',t?.endTime||'','time')}${field('Suggested block length','suggestDuration',60,'select',{options:[{value:30,label:'30 minutes'},{value:45,label:'45 minutes'},{value:60,label:'60 minutes'},{value:90,label:'90 minutes'},{value:120,label:'2 hours'},{value:150,label:'2.5 hours'},{value:180,label:'3 hours'}]})}</div><div class="header-actions" style="margin:5px 0 9px"><button type="button" class="button button-secondary button-small" data-action="suggest-task-time">${icon('clock',14)} Find next free slot</button></div><p class="field-hint">Choose a start and end time yourself, or use the suggestion to find the next free block between 07:00 and 22:00. The app checks existing tasks, rejects overlaps, and shows the duration in your weekly plan. Leave both times blank for flexible work.</p></div><section class="reflection-box task-recurrence"><h3>Repeat schedule</h3><p class="field-hint">Choose a repeat pattern. Open advanced options for intervals and stop conditions.</p>${field('Repeat','repeatFrequency',rule.frequency||'none','select',{options:[{value:'none',label:'Does not repeat'},{value:'daily',label:'Daily'},{value:'weekly',label:'Weekly'},{value:'weekdays',label:'Weekdays (Mon–Fri)'},{value:'custom',label:'Selected weekdays'},{value:'monthly',label:'Monthly'}]})}<details class="example-details advanced-repeat" ${rule.frequency==='custom'||rule.until||rule.maxOccurrences||Number(rule.interval)>1?'open':''}><summary>Advanced recurrence options</summary><div class="form-grid">${field('Repeat every N days / weeks / months','repeatInterval',rule.interval||1,'number',{min:1,max:52,step:1,hint:'Daily uses days; weekly patterns use weeks; monthly uses months.'})}${field('Maximum occurrences (0 = unlimited)','repeatMax',rule.maxOccurrences||0,'number',{min:0,max:500,step:1})}</div>${dayChecks}<div class="form-grid">${field('Stop on date (optional)','repeatUntil',rule.until||'','date') }<div class="field"><span>How the series advances</span><p class="field-hint">The next occurrence is created when you complete this one. Monthly repeats use the same day number, or the last day of shorter months.</p></div></div><p class="field-hint">Example: selected weekdays Mon/Wed/Fri, every 2 weeks, stop on 30 June, maximum 20 occurrences.</p></details></section>${field('Notes','notes',t?.notes||'','textarea')}`,onSubmit:async fd=>{
+  openModal({title:t?'Edit task':'Add a task',subtitle:'Give the action a date, a realistic time block, and an optional repeat rule.',wide:true,content:`${field('Task','title',t?.title||(reviewOverride?`Review: ${lecture(reviewOverride.lectureId)?.title||'Study item'}`:''),'text',{required:true,placeholder:'e.g. Solve 20 Mechanics problems'})}${field('Date','date',t?.date||dateOverride||todayKey(),'date',{required:true})}<div class="form-grid">${field('Priority','priority',t?.priority||'medium','select',{options:[{value:'high',label:'High'},{value:'medium',label:'Medium'},{value:'low',label:'Low'}]})}${field('Life pillar','pillar',t?.pillar||pillarOverride,'select',{options:[{value:'',label:'Not assigned'},{value:'rich',label:'Wealth'},{value:'muscular',label:'Strength'},{value:'intelligent',label:'Intelligence'}]})}</div><div class="form-grid">${field('Category','category',t?.category||(reviewOverride?'Review':''),'text',{placeholder:'e.g. Study, admin, training'})}${field('Start time (optional)','startTime',t?.startTime||'','time')}</div><section class="reflection-box"><h3>Learning link (optional)</h3><p class="field-hint">Connect this task to a subject, chapter or lecture. You can then start a linked study session directly from Planner.</p>${field('Subject','subjectId',t?.subjectId||chapter(reviewOverride?.lectureId?lecture(reviewOverride.lectureId)?.chapterId:'')?.subjectId||'','select',{options:selectOptions(state.subjects)})}${field('Chapter','chapterId',t?.chapterId||lecture(reviewOverride?.lectureId)?.chapterId||'','select',{options:selectOptions(state.chapters.map(item=>({id:item.id,name:`${subject(item.subjectId)?.name||'Subject'} · ${item.name}`})))})}${field('Lecture','lectureId',t?.lectureId||reviewOverride?.lectureId||'','select',{options:selectOptions(state.lectures.map(item=>({id:item.id,name:lectureLabel(item,state)})))})}${!reviewOverride&&!t?.reviewId?field('Completing this task also completes the linked lecture','completeLinkedLecture',t?.completeLinkedLecture===true,'checkbox',{hint:'Use only when this task represents finishing that lecture. Completing the task will mark the lecture complete and schedule its initial reviews.'}):''}</section>${reviewOverride?`<input type="hidden" name="reviewId" value="${e(reviewOverride.id)}"><div class="field-hint">This task is linked to a scheduled review. Completing the review with a retrieval rating will complete the Planner task too.</div>`:t?.reviewId?`<input type="hidden" name="reviewId" value="${e(t.reviewId)}">`:''}<div class="reflection-box task-timebox"><h3>Time block</h3><div class="form-grid">${field('End time','endTime',t?.endTime||'','time')}${field('Suggested block length','suggestDuration',60,'select',{options:[{value:30,label:'30 minutes'},{value:45,label:'45 minutes'},{value:60,label:'60 minutes'},{value:90,label:'90 minutes'},{value:120,label:'2 hours'},{value:150,label:'2.5 hours'},{value:180,label:'3 hours'}]})}</div><div class="header-actions" style="margin:5px 0 9px"><button type="button" class="button button-secondary button-small" data-action="suggest-task-time">${icon('clock',14)} Find next free slot</button></div><p class="field-hint">Choose a start and end time yourself, or use the suggestion to find the next free block between 07:00 and 22:00. The app checks existing tasks, rejects overlaps, and shows the duration in your weekly plan. Leave both times blank for flexible work.</p></div><section class="reflection-box task-recurrence"><h3>Repeat schedule</h3><p class="field-hint">Choose a repeat pattern. Open advanced options for intervals and stop conditions.</p>${field('Repeat','repeatFrequency',rule.frequency||'none','select',{options:[{value:'none',label:'Does not repeat'},{value:'daily',label:'Daily'},{value:'weekly',label:'Weekly'},{value:'weekdays',label:'Weekdays (Mon–Fri)'},{value:'custom',label:'Selected weekdays'},{value:'monthly',label:'Monthly'}]})}<details class="example-details advanced-repeat" ${rule.frequency==='custom'||rule.until||rule.maxOccurrences||Number(rule.interval)>1?'open':''}><summary>Advanced recurrence options</summary><div class="form-grid">${field('Repeat every N days / weeks / months','repeatInterval',rule.interval||1,'number',{min:1,max:52,step:1,hint:'Daily uses days; weekly patterns use weeks; monthly uses months.'})}${field('Maximum occurrences (0 = unlimited)','repeatMax',rule.maxOccurrences||0,'number',{min:0,max:500,step:1})}</div>${dayChecks}<div class="form-grid">${field('Stop on date (optional)','repeatUntil',rule.until||'','date') }<div class="field"><span>How the series advances</span><p class="field-hint">The next occurrence is created when you complete this one. Monthly repeats use the same day number, or the last day of shorter months.</p></div></div><p class="field-hint">Example: selected weekdays Mon/Wed/Fri, every 2 weeks, stop on 30 June, maximum 20 occurrences.</p></details></section>${field('Notes','notes',t?.notes||'','textarea')}`,onSubmit:async fd=>{
     const title=val(fd,'title');if(!title)throw new Error('Add a task title.');
-    const date=val(fd,'date');const startTime=val(fd,'startTime');const endTime=val(fd,'endTime');
+    const date=val(fd,'date');const startTime=val(fd,'startTime');const endTime=val(fd,'endTime');const linkedSubjectId=val(fd,'subjectId');const linkedChapterId=val(fd,'chapterId');const linkedLectureId=val(fd,'lectureId');const linkedChapter=chapter(linkedChapterId||lecture(linkedLectureId)?.chapterId);if(linkedSubjectId&&linkedChapter&&linkedChapter.subjectId!==linkedSubjectId)throw new Error('The selected chapter does not belong to the selected subject.');if(linkedLectureId&&lecture(linkedLectureId)?.chapterId!==linkedChapter?.id)throw new Error('The selected lecture does not belong to the selected chapter.');
     if(Boolean(startTime)!==Boolean(endTime))throw new Error('Set both a start and end time, or leave both blank.');
     if(startTime&&endTime<=startTime)throw new Error('The end time must be later than the start time.');
     if(startTime){const conflict=taskTimeConflict({date,startTime,endTime},state.tasks,t?.id||'');if(conflict)throw new Error(`This block overlaps “${conflict.title}” (${conflict.startTime}–${conflict.endTime}). Choose another time.`);}
+    const reviewId=val(fd,'reviewId');
+    if(reviewId&&!state.reviews.some(item=>item.id===reviewId&&!item.completedAt))throw new Error('This review is no longer active. Remove the link or choose another task.');
     const frequency=val(fd,'repeatFrequency');const weekdaysPicked=fd.getAll('repeatWeekdays').map(Number);
+    if(reviewId&&frequency!=='none')throw new Error('A task linked to one review cannot repeat. Create a separate task for a later review instead.');
     if(frequency==='custom'&&!weekdaysPicked.length)throw new Error('Choose at least one weekday for a selected-days repeat.');
     const until=val(fd,'repeatUntil');if(until&&until<date)throw new Error('The repeat end date cannot be before the first task date.');
-    const obj={id:t?.id||createId('task'),title,date,priority:val(fd,'priority'),pillar:val(fd,'pillar'),category:val(fd,'category'),startTime,endTime,recurring:frequency,recurrence:{frequency,interval:Math.max(1,Math.min(52,num(fd,'repeatInterval',1))),weekdays:weekdaysPicked,until,maxOccurrences:Math.max(0,Math.min(500,num(fd,'repeatMax',0))),occurrenceNumber:Math.max(1,Number(rule.occurrenceNumber)||1),anchorDay:Math.max(1,Math.min(31,Number(rule.anchorDay)||Number(date.slice(8,10))||1))},notes:val(fd,'notes'),done:t?.done||false,createdAt:t?.createdAt||new Date().toISOString()};
+    const obj={id:t?.id||createId('task'),title,date,priority:val(fd,'priority'),pillar:val(fd,'pillar'),category:val(fd,'category'),subjectId:linkedSubjectId||linkedChapter?.subjectId||'',chapterId:linkedChapter?.id||'',lectureId:linkedLectureId||'',completeLinkedLecture:Boolean(linkedLectureId && checked(fd,'completeLinkedLecture')),reviewId,startTime,endTime,recurring:frequency,recurrence:{frequency,interval:Math.max(1,Math.min(52,num(fd,'repeatInterval',1))),weekdays:weekdaysPicked,until,maxOccurrences:Math.max(0,Math.min(500,num(fd,'repeatMax',0))),occurrenceNumber:Math.max(1,Number(rule.occurrenceNumber)||1),anchorDay:Math.max(1,Math.min(31,Number(rule.anchorDay)||Number(date.slice(8,10))||1))},notes:val(fd,'notes'),done:t?.done||false,createdAt:t?.createdAt||new Date().toISOString()};
     if(t)Object.assign(t,obj);else state.tasks.push(obj);await persist();toast(t?'Task updated.':'Task added.');
   }});
+}
+
+async function prepareTaskStudy(id) {
+  const task = state.tasks.find(item => item.id === id);
+  if (!task) return;
+  const linkedLecture = lecture(task.lectureId);
+  const linkedChapter = chapter(task.chapterId || linkedLecture?.chapterId);
+  state.timer = { ...state.timer, running: false, startedAt: null, elapsedBeforeStart: Number(state.timer.elapsedBeforeStart || 0), subjectId: task.subjectId || linkedChapter?.subjectId || '', chapterId: linkedChapter?.id || '', lectureId: linkedLecture?.id || '', taskId: task.id, taskTitle: task.title, activity: task.reviewId ? 'recall' : 'homework' };
+  await navigate('study');
+  toast('Study timer is ready with this task linked. Start when you begin.');
 }
 
 function parseDateSafe(value) {
@@ -377,16 +472,41 @@ function copyDisplayedWeekToNext() {
 }
 
 async function toggleTask(id) {
-  const t=state.tasks.find(x=>x.id===id);if(!t)return;t.done=!t.done;
-  if(t.done){
-    const nextDate=nextTaskDate(t, todayKey());
-    if(nextDate){
-      const nextTask={...t,id:createId('task'),date:nextDate,done:false,createdAt:new Date().toISOString(),recurrence:{...t.recurrence,occurrenceNumber:(Number(t.recurrence?.occurrenceNumber)||1)+1}};
-      const duplicate=state.tasks.some(other=>other.title===t.title&&other.date===nextDate&&other.startTime===t.startTime&&other.pillar===t.pillar&&!other.done);
-      if(!duplicate){const clash=taskTimeConflict(nextTask,state.tasks);if(clash){nextTask.startTime='';nextTask.endTime='';nextTask.notes=[nextTask.notes,`Time block cleared because this occurrence overlapped “${clash.title}”. Set a new time before starting.`].filter(Boolean).join('\n');toast(`Next repeat was created without a time block because it overlaps “${clash.title}”.`,'error');}state.tasks.push(nextTask);}
+  const t = state.tasks.find(x => x.id === id);
+  if (!t) return;
+  if (t.reviewId) {
+    const linkedReview = state.reviews.find(review => review.id === t.reviewId);
+    if (linkedReview && !linkedReview.completedAt) {
+      return toast('Complete the linked retrieval and record its quality to finish this task.', 'error');
+    }
+    t.done = Boolean(linkedReview?.completedAt);
+    await persist();
+    return;
+  }
+  t.done = !t.done;
+  if (t.done && t.completeLinkedLecture && t.lectureId) {
+    const linkedLecture = lecture(t.lectureId);
+    if (linkedLecture && linkedLecture.status !== 'completed') {
+      linkedLecture.status = 'completed';
+      linkedLecture.completedAt = todayKey();
+      const created = createInitialReviewSequence(state, linkedLecture, linkedLecture.completedAt);
+      if (created.length) toast(`Linked lecture completed. ${created.length} initial review${created.length === 1 ? '' : 's'} scheduled.`);
     }
   }
-  await persist();toast(t.done?'Task completed.':'Task reopened.');
+  if (t.done) {
+    const nextDate = nextTaskDate(t, todayKey());
+    if (nextDate) {
+      const nextTask = { ...t, id: createId('task'), date: nextDate, done: false, completedAt: null, createdAt: new Date().toISOString(), recurrence: { ...t.recurrence, occurrenceNumber: (Number(t.recurrence?.occurrenceNumber) || 1) + 1 } };
+      const duplicate = state.tasks.some(other => other.title === t.title && other.date === nextDate && other.startTime === t.startTime && other.pillar === t.pillar && !other.done);
+      if (!duplicate) {
+        const clash = taskTimeConflict(nextTask, state.tasks);
+        if (clash) { nextTask.startTime = ''; nextTask.endTime = ''; nextTask.notes = [nextTask.notes, `Time block cleared because this occurrence overlapped “${clash.title}”. Set a new time before starting.`].filter(Boolean).join('\n'); toast(`Next repeat was created without a time block because it overlaps “${clash.title}”.`, 'error'); }
+        state.tasks.push(nextTask);
+      }
+    }
+  }
+  await persist();
+  toast(t.done ? 'Task completed.' : 'Task reopened.');
 }
 
 function chapterExamMappingForm(chapterId, examId) {
@@ -459,7 +579,7 @@ function testResultForm(examId) {
 function sessionForm() {
   const chapterChoices=state.chapters.map(x=>({id:x.id,name:`${subject(x.subjectId)?.name||'Subject'} · ${x.name}`}));
   const lectureChoices=state.lectures.map(x=>({id:x.id,name:lectureLabel(x,state)}));
-  openModal({title:'Add study session',subtitle:'Manual entries are useful for study time completed away from the timer.',content:`${dateInput()}<div class="form-grid">${field('Duration (minutes)','minutes',30,'number',{min:1,step:1,required:true})}${field('Activity','activity','general','select',{options:[{value:'lecture',label:'Watching lectures'},{value:'recall',label:'Active recall'},{value:'homework',label:'Homework questions'},{value:'extra',label:'Extra/reference questions'},{value:'revision',label:'Revision'},{value:'general',label:'General study'}]})}</div>${subjectsSelect()}${field('Chapter (optional)','chapterId','','select',{options:selectOptions(chapterChoices)})}${field('Lecture (optional)','lectureId','','select',{options:selectOptions(lectureChoices)})}${field('Notes','notes','','textarea')}`,onSubmit:async fd=>{const minutes=num(fd,'minutes',30);if(!minutes)throw new Error('Enter a duration greater than zero.');const subjectId=val(fd,'subjectId');const lectureId=val(fd,'lectureId');const linkedLecture=lecture(lectureId);const linkedChapter=chapter(val(fd,'chapterId')||linkedLecture?.chapterId);if(lectureId&&val(fd,'chapterId')&&linkedLecture?.chapterId!==val(fd,'chapterId'))throw new Error('Selected lecture does not belong to the selected chapter.');if(subjectId&&linkedChapter&&linkedChapter.subjectId!==subjectId)throw new Error('Selected chapter does not belong to the selected subject.');state.sessions.push({id:createId('sess'),date:val(fd,'date'),durationMs:minutes*60000,activity:val(fd,'activity'),subjectId:subjectId||linkedChapter?.subjectId||'',chapterId:linkedChapter?.id||'',lectureId:lectureId||'',notes:val(fd,'notes'),source:'manual',createdAt:new Date().toISOString()});await persist();toast('Study session saved.');}});
+  openModal({title:'Add study session',subtitle:'Manual entries are useful for study time completed away from the timer.',content:`${dateInput()}<div class="form-grid">${field('Duration (minutes)','minutes',30,'number',{min:1,step:1,required:true})}${field('Activity','activity','general','select',{options:[{value:'lecture',label:'Watching lectures'},{value:'recall',label:'Active recall'},{value:'homework',label:'Homework questions'},{value:'extra',label:'Extra/reference questions'},{value:'revision',label:'Revision'},{value:'general',label:'General study'}]})}</div>${subjectsSelect()}${field('Chapter (optional)','chapterId','','select',{options:selectOptions(chapterChoices)})}${field('Lecture (optional)','lectureId','','select',{options:selectOptions(lectureChoices)})}${field('Planner task (optional)','taskId','','select',{options:selectOptions(state.tasks.map(task=>({id:task.id,name:`${task.date} · ${task.title}`})))})}${field('Notes','notes','','textarea')}`,onSubmit:async fd=>{const minutes=num(fd,'minutes',30);if(!minutes)throw new Error('Enter a duration greater than zero.');const taskId=val(fd,'taskId');const linkedTask=state.tasks.find(task=>task.id===taskId);const subjectId=val(fd,'subjectId')||linkedTask?.subjectId||'';const lectureId=val(fd,'lectureId')||linkedTask?.lectureId||'';const linkedLecture=lecture(lectureId);const chapterId=val(fd,'chapterId')||linkedTask?.chapterId||linkedLecture?.chapterId||'';const linkedChapter=chapter(chapterId||linkedLecture?.chapterId);if(lectureId&&chapterId&&linkedLecture?.chapterId!==chapterId)throw new Error('Selected lecture does not belong to the selected chapter.');if(subjectId&&linkedChapter&&linkedChapter.subjectId!==subjectId)throw new Error('Selected chapter does not belong to the selected subject.');if(linkedTask&&((linkedTask.subjectId&&subjectId&&linkedTask.subjectId!==subjectId)||(linkedTask.chapterId&&chapterId&&linkedTask.chapterId!==chapterId)||(linkedTask.lectureId&&lectureId&&linkedTask.lectureId!==lectureId)))throw new Error('The study session links conflict with the selected Planner task.');state.sessions.push({id:createId('sess'),date:val(fd,'date'),durationMs:minutes*60000,activity:val(fd,'activity'),subjectId:subjectId||linkedChapter?.subjectId||'',chapterId:linkedChapter?.id||'',lectureId:lectureId||'',taskId:linkedTask?.id||'',taskTitle:linkedTask?.title||'',notes:val(fd,'notes'),source:'manual',createdAt:new Date().toISOString()});await persist();toast('Study session saved.');}});
 }
 
 async function startTimer() {
@@ -479,12 +599,12 @@ async function pauseTimer() {
 }
 async function stopTimer() {
   const ms=currentTimerMs(state);const t=state.timer;const date=t.startedDate||todayKey();
-  if(ms>0)state.sessions.push({id:createId('sess'),date,durationMs:ms,activity:t.activity||'general',subjectId:t.subjectId||'',chapterId:t.chapterId||'',lectureId:t.lectureId||'',notes:'',source:'timer',createdAt:new Date().toISOString()});
-  state.timer={running:false,startedAt:null,elapsedBeforeStart:0,subjectId:t.subjectId||'',chapterId:t.chapterId||'',lectureId:t.lectureId||'',activity:t.activity||'general'};
+  if(ms>0)state.sessions.push({id:createId('sess'),date,durationMs:ms,activity:t.activity||'general',subjectId:t.subjectId||'',chapterId:t.chapterId||'',lectureId:t.lectureId||'',taskId:t.taskId||'',taskTitle:t.taskTitle||'',notes:'',source:'timer',createdAt:new Date().toISOString()});
+  state.timer={running:false,startedAt:null,elapsedBeforeStart:0,subjectId:t.subjectId||'',chapterId:t.chapterId||'',lectureId:t.lectureId||'',taskId:'',taskTitle:'',activity:t.activity||'general'};
   await persist();toast(ms>0?`Session saved · ${formatDuration(ms)}.`:'No elapsed time to save.');
 }
 async function discardTimer() {
-  state.timer={running:false,startedAt:null,elapsedBeforeStart:0,subjectId:state.timer.subjectId||'',chapterId:state.timer.chapterId||'',lectureId:state.timer.lectureId||'',activity:state.timer.activity||'general'};
+  state.timer={running:false,startedAt:null,elapsedBeforeStart:0,subjectId:state.timer.subjectId||'',chapterId:state.timer.chapterId||'',lectureId:state.timer.lectureId||'',taskId:'',taskTitle:'',activity:state.timer.activity||'general'};
   await persist();toast('Timer cleared.');
 }
 function startTimerLoop() {
@@ -528,7 +648,7 @@ function goalForm(pillarId, existing=null) {
 }
 
 function profileForm() {
-  openModal({title:'Profile settings',subtitle:'Only used to personalise this local workspace.',content:`${field('Name','name',state.profile.name||'','text',{placeholder:'Your name'})}${field('Primary focus','focus',state.profile.focus||'','text',{placeholder:'What are you prioritising now?'})}${field('Purpose / anchor','purpose',state.profile.purpose||'','textarea',{placeholder:'What is the long-term direction behind your work?'})}${field('When I mess up script','messUpScript',state.profile.messUpScript||'','textarea',{placeholder:'A direct, practical script for your common failure patterns.'})}`,onSubmit:async fd=>{state.profile.name=val(fd,'name');state.profile.focus=val(fd,'focus');state.profile.purpose=val(fd,'purpose');state.profile.messUpScript=val(fd,'messUpScript');await persist();toast('Profile updated.');}});
+  openModal({title:'Profile settings',subtitle:'Only used to personalise this local workspace.',content:`${field('Name','name',state.profile.name||'','text',{placeholder:'Your name'})}${field('Purpose / anchor','purpose',state.profile.purpose||'','textarea',{placeholder:'What is the long-term direction behind your work?'})}${field('When I mess up script','messUpScript',state.profile.messUpScript||'','textarea',{placeholder:'A direct, practical script for your common failure patterns.'})}`,onSubmit:async fd=>{state.profile.name=val(fd,'name');state.profile.purpose=val(fd,'purpose');state.profile.messUpScript=val(fd,'messUpScript');await persist();toast('Profile updated.');}});
 }
 
 
@@ -602,11 +722,14 @@ async function handleAction(action) {
   if(action.startsWith('new-recall:')) return recallForm(action.split(':')[1]);
   if(action.startsWith('new-practice-lecture:')) return practiceForm({lectureId:action.split(':')[1]});
   if(action==='new-practice') return practiceForm();
+  if(action.startsWith('edit-practice:')) return practiceForm({existing:state.practices.find(item=>item.id===action.split(':')[1])});
+  if(action.startsWith('delete-practice:')) {const id=action.split(':')[1];return confirmDialog({title:'Delete practice record?',message:'Remove this question-practice record and its mistake classification?',confirmLabel:'Delete record',destructive:true,onConfirm:async()=>{state.practices=state.practices.filter(item=>item.id!==id);await persist();}});}
   if(action==='suggest-task-time') {const date=$('#field-date')?.value;const duration=Number($('#field-suggestDuration')?.value)||60;const slot=suggestNextTimeSlot(date,state.tasks,duration);if(!slot)return toast('No free slot of that length remains between 07:00 and 22:00. Try another day or a shorter block.','error');$('#field-startTime').value=slot.startTime;$('#field-endTime').value=slot.endTime;toast(`Suggested ${slot.startTime}–${slot.endTime}. You can still adjust it.`);return;}
   if(action==='new-task') return taskForm();
   if(action.startsWith('new-task-date:')) return taskForm(null,action.split(':')[1]);
   if(action.startsWith('new-pillar-task:')) return taskForm(null,'',action.split(':')[1]);
   if(action.startsWith('edit-task:')) return taskForm(state.tasks.find(x=>x.id===action.split(':')[1]));
+  if(action.startsWith('start-task-study:')) return prepareTaskStudy(action.split(':')[1]);
   if(action.startsWith('delete-task:')) {const id=action.split(':')[1];const task=state.tasks.find(x=>x.id===id);return confirmDialog({title:'Delete task?',message:`Remove “${task?.title||'this task'}” from your planner?`,confirmLabel:'Delete task',destructive:true,onConfirm:async()=>{state.tasks=state.tasks.filter(x=>x.id!==id);await persist();}});}
   if(action==='week-prev'){weekOffset--;render();return;}
   if(action==='week-next'){weekOffset++;render();return;}
@@ -619,6 +742,8 @@ async function handleAction(action) {
   if(action.startsWith('focus-task:')) {await navigate('planner');return;}
   if(action.startsWith('focus-lecture:')) {await navigate('learning');return lectureActions(action.split(':')[1]);}
   if(action.startsWith('complete-review:')) return reviewCompleteForm(action.split(':')[1]);
+  if(action.startsWith('plan-review:')) return planReviewInPlanner(action.split(':')[1]);
+  if(action.startsWith('retry-practice:')) return practiceForm({retryFromId:action.split(':')[1]});
   if(action==='new-review') return manualReviewForm();
   if(action.startsWith('map-chapter-exam:')) {const [,chapterId,examId]=action.split(':');return chapterExamMappingForm(chapterId,examId);}
   if(action.startsWith('unlink-chapter-exam:')) {const [,chapterId,examId]=action.split(':');const ch=chapter(chapterId);const ex=state.exams.find(item=>item.id===examId);if(!ch||!ex)return;return confirmDialog({title:'Unlink chapter from exam?',message:`Remove ${ch.name} from ${ex.name}? The canonical chapter, lectures, recalls and other exam links will remain unchanged.`,confirmLabel:'Unlink chapter',destructive:true,onConfirm:async()=>{state.chapterExamMappings=state.chapterExamMappings.filter(item=>!(item.chapterId===chapterId&&item.examId===examId));await persist();toast('Chapter unlinked from this exam.');}});}
@@ -645,6 +770,8 @@ async function handleAction(action) {
   if(action.startsWith('toggle-milestone:')) return;
   if(action==='edit-profile') return profileForm();
   if(action==='open-guide') {closeModal();return navigate('guide');}
+  if(action==='open-help-menu') return openModal({title:'Help contents',subtitle:'Pick a topic to open it in Guide & help.',content:`<div class="toc-grid">${guideTocMarkup()}</div>`,cancelLabel:'Close'});
+  if(action.startsWith('guide-jump:')) {const id=action.split(':')[1];closeModal();await navigate('guide');setTimeout(()=>document.getElementById(id)?.scrollIntoView({behavior:'smooth',block:'start'}),60);return;}
   if(action==='mark-principle') {const today=todayKey();const exists=state.principleLogs.some(x=>x.date===today);if(!exists)state.principleLogs.push({id:createId('plog'),date:today,principleIndex:new Date().getDate()%7,applied:true});await persist();toast('Principle marked as applied.');return;}
   if(action.startsWith('theme:')) {state.settings.theme=action.split(':')[1];await persist();toast('Theme updated.');return;}
   if(action==='calendar-prev') {calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()-1,1);render();return;}
@@ -653,7 +780,7 @@ async function handleAction(action) {
   if(action==='export-json') return downloadBackup();
   if(action==='copy-backup') return copyBackup();
   if(action==='import-json') return importBackup();
-  if(action==='ui-reset') return confirmDialog({title:'Reset interface preferences?',message:'This resets the theme and layout preferences only. Your learning records, tasks, goals, and reflections remain untouched.',confirmLabel:'Reset interface',onConfirm:async()=>{state.settings={theme:'system',reminders:false,compact:false,showWeekends:true,reviewDailyCapacity:22};await persist();toast('Interface preferences reset.');}});
+  if(action==='ui-reset') return confirmDialog({title:'Reset interface preferences?',message:'This resets the theme and layout preferences only. Your learning records, tasks, goals, and reflections remain untouched.',confirmLabel:'Reset interface',onConfirm:async()=>{state.settings={theme:'system',reminders:false,reminderLeadMinutes:10,remindedTasks:[],compact:false,showWeekends:true,reviewDailyCapacity:22};await persist();toast('Interface preferences reset.');}});
   if(action==='factory-reset') return confirmDialog({title:'Delete all XENLYF data?',message:'This permanently deletes all records stored by XENLYF in this browser, including learning records, sessions, tasks, goals, and reflections. Export a backup first if you may need it.',confirmLabel:'Delete everything',destructive:true,onConfirm:async()=>{await clearState();state=defaultState();page='today';await persist();toast('Workspace reset.');}});
   if(action.startsWith('search-subject:')) {closeModal();await navigate('learning');return;}
   if(action.startsWith('search-learning:')) {closeModal();await navigate('learning');return;}
@@ -664,7 +791,7 @@ async function handleAction(action) {
 
 document.addEventListener('click', async event => {
   const nav=event.target.closest('[data-page]');if(nav){event.preventDefault();await navigate(nav.dataset.page);return;}
-  const action=event.target.closest('[data-action]');if(action){if(action.dataset.action.startsWith('toggle-milestone:'))return;event.preventDefault();try{await handleAction(action.dataset.action);}catch(error){console.error(error);toast(error.message||'Action failed.','error');}}
+  const action=event.target.closest('[data-action]');if(action){if(action.dataset.action.startsWith('toggle-milestone:'))return;event.preventDefault();try{await handleAction(action.dataset.action);}catch(error){console.error(error);if(!error.xenlyfSaveNotified)toast(error.message||'Action failed.','error');}}
 });
 
 document.addEventListener('submit', async event => {
@@ -706,11 +833,20 @@ document.addEventListener('change', async event => {
       if(permission!=='granted'){target.checked=false;state.settings.reminders=false;await persist();toast('Browser notifications were not allowed. The preference remains off.','error');return;}
     }
     if(key==='reminders'&&next&&!('Notification' in window)){target.checked=false;toast('This browser does not support notifications.','error');return;}
+    if(key==='reminderLead'){
+      if(next==='custom'){const box=$('#reminder-custom');if(box){box.hidden=false;box.focus();}return;}
+      state.settings.reminderLeadMinutes=Number(next);await persist();toast('Reminder lead time saved.');return;
+    }
     state.settings[key]=next;await persist();toast('Preference saved.');return;
   }
-  if(target.id==='timer-subject'){state.timer.subjectId=target.value;const selectedChapter=chapter(state.timer.chapterId);const selectedLecture=lecture(state.timer.lectureId);if((selectedChapter&&selectedChapter.subjectId!==target.value)||(selectedLecture&&chapter(selectedLecture.chapterId)?.subjectId!==target.value)){state.timer.chapterId='';state.timer.lectureId='';}await persist();return;}
-  if(target.id==='timer-chapter'){state.timer.chapterId=target.value;const selectedChapter=chapter(target.value);if(selectedChapter){state.timer.subjectId=selectedChapter.subjectId;const selectedLecture=lecture(state.timer.lectureId);if(selectedLecture&&selectedLecture.chapterId!==target.value)state.timer.lectureId='';}await persist();return;}
-  if(target.id==='timer-lecture'){state.timer.lectureId=target.value;const selectedLecture=lecture(target.value);if(selectedLecture){state.timer.chapterId=selectedLecture.chapterId;state.timer.subjectId=chapter(selectedLecture.chapterId)?.subjectId||state.timer.subjectId;}await persist();return;}
+  if(target.id==='reminder-custom'){
+    const n=Math.round(Number(target.value));
+    if(!(n>=1&&n<=180)){toast('Enter a whole number of minutes from 1 to 180.','error');return;}
+    state.settings.reminderLeadMinutes=n;await persist();toast('Reminder lead time saved.');return;
+  }
+  if(target.id==='timer-subject'){state.timer.taskId='';state.timer.taskTitle='';state.timer.subjectId=target.value;const selectedChapter=chapter(state.timer.chapterId);const selectedLecture=lecture(state.timer.lectureId);if((selectedChapter&&selectedChapter.subjectId!==target.value)||(selectedLecture&&chapter(selectedLecture.chapterId)?.subjectId!==target.value)){state.timer.chapterId='';state.timer.lectureId='';}await persist();return;}
+  if(target.id==='timer-chapter'){state.timer.taskId='';state.timer.taskTitle='';state.timer.chapterId=target.value;const selectedChapter=chapter(target.value);if(selectedChapter){state.timer.subjectId=selectedChapter.subjectId;const selectedLecture=lecture(state.timer.lectureId);if(selectedLecture&&selectedLecture.chapterId!==target.value)state.timer.lectureId='';}await persist();return;}
+  if(target.id==='timer-lecture'){state.timer.taskId='';state.timer.taskTitle='';state.timer.lectureId=target.value;const selectedLecture=lecture(target.value);if(selectedLecture){state.timer.chapterId=selectedLecture.chapterId;state.timer.subjectId=chapter(selectedLecture.chapterId)?.subjectId||state.timer.subjectId;}await persist();return;}
   if(target.id==='timer-activity'){state.timer.activity=target.value;await persist({rerender:false});return;}
   if(target.id==='review-capacity'){state.settings.reviewDailyCapacity=Math.max(5,Math.min(60,Number(target.value)||22));rebalanceAdaptiveReviews(state);await persist();toast('Review queue capacity updated.');return;}
   if(target.id==='import-file'&&target.files?.[0])return handleImport(target.files[0]);
@@ -725,12 +861,12 @@ document.addEventListener('keydown', event => {
 
 
 const ONBOARDING_STEPS = [
-  { title: 'Welcome to XENLYF', subtitle: 'A short setup, one decision at a time.' },
-  { title: 'Your profile', subtitle: 'Personalise this workspace. These fields are optional.' },
-  { title: 'Your subjects', subtitle: 'Create the top level of your learning structure.' },
-  { title: 'Your academic stages', subtitle: 'Organise your learning path using names you choose.' },
-  { title: 'Your first chapter', subtitle: 'Create one starting point. You can add the rest later.' },
-  { title: 'Your workspace is ready', subtitle: 'You have the structure. Build it gradually as you study.' },
+  { title: 'Welcome', subtitle: 'A minute or less.' },
+  { title: 'About you', subtitle: 'Optional.' },
+  { title: 'Subjects', subtitle: 'What do you study?' },
+  { title: 'Stages', subtitle: 'Optional.' },
+  { title: 'First chapter', subtitle: 'Optional.' },
+  { title: 'All set', subtitle: '' },
 ];
 
 function onboardingProgress(step) {
@@ -739,7 +875,7 @@ function onboardingProgress(step) {
 }
 
 function onboardingFooter(step, { optional = false } = {}) {
-  return `<div class="onboarding-navrow">${step > 0 ? `<button class="button button-quiet button-small" type="button" data-action="onboarding-back">${icon('arrow',13)} Back</button>` : '<span></span>'}<span class="field-hint">Your completed steps are saved. This step saves when you continue.</span></div>${optional ? `<button class="text-button onboarding-skip-step" type="button" data-action="onboarding-skip-step">Skip this step</button>` : ''}<div class="onboarding-exit-row"><button class="text-button" type="button" data-action="onboarding-skip">Skip setup and go to Today</button></div>`;
+  return `<div class="onboarding-navrow">${step > 0 ? `<button class="button button-quiet button-small" type="button" data-action="onboarding-back">${icon('arrow',13)} Back</button>` : '<span></span>'}<span class="field-hint">Progress is saved.</span></div>${optional ? `<button class="text-button onboarding-skip-step" type="button" data-action="onboarding-skip-step">Skip</button>` : ''}<div class="onboarding-exit-row"><button class="text-button" type="button" data-action="onboarding-skip">Skip setup</button></div>`;
 }
 
 function renderOnboardingStep(step = Number(state.ui.onboardingStep) || 0) {
@@ -751,22 +887,22 @@ function renderOnboardingStep(step = Number(state.ui.onboardingStep) || 0) {
   let optional = false;
 
   if (current === 0) {
-    body = `<div class="onboarding-welcome"><div class="onboarding-welcome-mark">${icon('compass',28)}</div><div class="eyebrow">A workspace built around your real work</div><h3>Set up the essentials. Add detail when you need it.</h3><p>XENLYF connects learning, planning, reviews and reflection. This guided setup asks for one thing at a time. You can leave optional steps blank, close the setup and return later, or skip it entirely.</p><div class="onboarding-callout"><strong>What you will set up</strong><span>Your profile · Subjects · Academic stages · One starting chapter</span></div></div>`;
+    body = `<div class="onboarding-welcome"><div class="onboarding-welcome-mark">${icon('compass',28)}</div><h3>Let’s set up your workspace.</h3><p>It takes about a minute. You can skip anything and change it later.</p></div>`;
   }
 
   if (current === 1) {
-    body = `<div class="onboarding-section-intro"><div class="onboarding-step-number">01</div><div><h3>Make the workspace yours</h3><p>Your name appears in the interface. Your focus is a reminder of what currently matters. Both can be changed later in Settings.</p></div></div>${field('Name (optional)','onboardName',state.profile.name||'','text',{placeholder:'What should XENLYF call this workspace?'})}${field('Current focus (optional)','onboardFocus',state.profile.focus||'','text',{placeholder:'e.g. Build strong academic foundations'})}${field('Starting theme','onboardTheme',state.settings.theme||'system','select',{options:[{value:'system',label:'System default'},{value:'light',label:'Light'},{value:'dark',label:'Dark'},{value:'dracula',label:'Dracula'},{value:'catppuccin',label:'Catppuccin'},{value:'amoled',label:'AMOLED'}]})}`;
+    body = `${field('Your name','onboardName',state.profile.name||'','text',{placeholder:'Optional'})}${field('Theme','onboardTheme',state.settings.theme||'system','select',{options:[{value:'system',label:'System default'},{value:'light',label:'Light'},{value:'dark',label:'Dark'},{value:'dracula',label:'Dracula'},{value:'catppuccin',label:'Catppuccin'},{value:'amoled',label:'AMOLED'}]})}`;
   }
 
   if (current === 2) {
     const starterSubjects = state.subjects.length ? state.subjects.map(item => item.name).join('\n') : 'Physics\nChemistry\nMathematics\nBiology\nEnglish';
-    body = `<div class="onboarding-section-intro"><div class="onboarding-step-number">02</div><div><h3>What do you want to learn?</h3><p>Subjects contain chapters, and chapters contain lectures. Keep one master subject for each discipline; connect chapters to different exams later in the Cross-Exam Syllabus Matrix.</p></div></div>${field('Subjects — one per line','onboardSubjects',starterSubjects,'textarea',{rows:6,placeholder:'Mathematics\nPhysics\nChemistry\nBiology\nEnglish'})}<div class="onboarding-callout"><strong>Suggested starting list</strong><span>The PCMB + English list is prefilled as an editable example. Replace it with your own subjects. Existing subjects are kept; new names are added without duplicating them.</span></div>`;
+    body = `${field('Subjects — one per line','onboardSubjects',starterSubjects,'textarea',{rows:6,placeholder:'Mathematics\nPhysics'})}<p class="field-hint">Edit this list freely.</p>`;
   }
 
   if (current === 3) {
     optional = true;
     const stages = sortAcademicStages(state.academicStages || []).map(item => item.name).join('\n');
-    body = `<div class="onboarding-section-intro"><div class="onboarding-step-number">03</div><div><h3>Choose how to organise your learning path</h3><p>Academic stages are yours to define. They might represent foundations, school levels, courses, terms or any sequence useful to you. There are no built-in stage presets.</p></div></div>${field('Your stages — one per line','onboardStages',stages,'textarea',{rows:5,placeholder:'For example:\nFoundations\nSecondary\nSenior secondary\nAdvanced'})}<div class="onboarding-callout"><strong>Completely optional</strong><span>You can leave this blank and create stages later from Learning → Cross-Exam Syllabus Matrix → Manage stages. Existing stages are kept.</span></div>`;
+    body = `${field('Stages — one per line','onboardStages',stages,'textarea',{rows:5,placeholder:'e.g. Foundation\nAdvanced'})}<p class="field-hint">Name them however you like, or skip.</p>`;
   }
 
   if (current === 4) {
@@ -774,26 +910,25 @@ function renderOnboardingStep(step = Number(state.ui.onboardingStep) || 0) {
     const subjectOptions = selectOptions(state.subjects);
     const stageOptions = [{value:'unassigned',label:'Stage not set'},...sortAcademicStages(state.academicStages || []).map(item => ({value:item.id,label:item.name}))];
     body = state.subjects.length
-      ? `<div class="onboarding-section-intro"><div class="onboarding-step-number">04</div><div><h3>Start with one chapter</h3><p>You do not need to enter an entire syllabus now. Add one chapter you are ready to study. You do not need to invent a lecture total.</p></div></div>${field('Subject','onboardChapterSubject',state.subjects[0].id,'select',{options:subjectOptions})}${field('Chapter name (optional)','onboardChapterName','','text',{placeholder:'e.g. Arithmetic foundations'})}${field('Academic stage','onboardChapterStage','unassigned','select',{options:stageOptions})}${field('Lecture-count approach','onboardChapterCountMode','unknown','select',{options:[{value:'known',label:'Known total'},{value:'unknown',label:'Unknown for now'},{value:'flexible',label:'Flexible / no fixed total'}]})}<div id="onboard-chapter-total-config">${field('Total planned lectures','onboardChapterLectures','','number',{min:1,step:1,placeholder:'e.g. 12'})}</div><p class="field-hint" id="onboard-chapter-count-help"></p>`
-      : `<div class="onboarding-section-intro"><div class="onboarding-step-number">04</div><div><h3>Add a chapter after creating a subject</h3><p>You have not added any subjects yet. Go back one step to create subjects, or skip this optional step and add a chapter from Learning later.</p></div></div>`;
+      ? `${field('Subject','onboardChapterSubject',state.subjects[0].id,'select',{options:subjectOptions})}${field('Chapter name','onboardChapterName','','text',{placeholder:'e.g. Algebra basics'})}${field('Academic stage','onboardChapterStage','unassigned','select',{options:stageOptions})}${field('Lectures','onboardChapterCountMode','unknown','select',{options:[{value:'known',label:'Known total'},{value:'unknown',label:'Unknown for now'},{value:'flexible',label:'Flexible / no fixed total'}]})}<div id="onboard-chapter-total-config">${field('Total lectures','onboardChapterLectures','','number',{min:1,step:1,placeholder:'e.g. 12'})}</div><p class="field-hint" id="onboard-chapter-count-help"></p>`
+      : `<p>Add a subject first, or skip this step.</p>`;
   }
 
   if (current === 5) {
-    body = `<div class="onboarding-finish"><div class="onboarding-finish-mark">${icon('check',26)}</div><div class="eyebrow">Setup checkpoint</div><h3>Your workspace is ready to use.</h3><p>You have added ${state.subjects.length} subject${state.subjects.length === 1 ? '' : 's'}, ${state.academicStages.length} academic stage${state.academicStages.length === 1 ? '' : 's'}, and ${state.chapters.length} chapter${state.chapters.length === 1 ? '' : 's'}. You can keep building the database as your preparation progresses.</p><div class="onboarding-next-list"><div><strong>Next · Add examinations</strong><span>Open Exam Planning from Learning and add the exams you are preparing for. Map each canonical chapter only once per exam.</span></div><div><strong>Then · Set a direction</strong><span>Add long-term goals in Command Centre, then break them into a realistic weekly plan.</span></div><div><strong>Finally · Start learning</strong><span>Record lectures, retrieve from memory, practise questions and complete due reviews.</span></div></div></div>`;
+    body = `<div class="onboarding-finish"><div class="onboarding-finish-mark">${icon('check',26)}</div><h3>You’re ready.</h3><p>${state.subjects.length} subject${state.subjects.length === 1 ? '' : 's'}, ${state.academicStages.length} stage${state.academicStages.length === 1 ? '' : 's'}, ${state.chapters.length} chapter${state.chapters.length === 1 ? '' : 's'}. Add exams and tasks whenever you like.</p></div>`;
   }
 
-  const submitLabel = current === 0 ? 'Start setup' : current === steps.length - 1 ? 'Finish setup' : 'Continue';
+  const submitLabel = current === 0 ? 'Start' : current === steps.length - 1 ? 'Done' : 'Continue';
   openModal({
     title: steps[current].title,
     subtitle: steps[current].subtitle,
     content: `${onboardingProgress(current)}<div class="onboarding-step-body">${body}</div>${onboardingFooter(current,{optional})}`,
     submitLabel,
-    cancelLabel: 'Close setup',
+    cancelLabel: 'Close',
     wide: false,
     onSubmit: async fd => {
       if (current === 1) {
         state.profile.name = val(fd,'onboardName');
-        state.profile.focus = val(fd,'onboardFocus');
         state.settings.theme = val(fd,'onboardTheme') || 'system';
         applyTheme();
       }
@@ -840,7 +975,7 @@ function renderOnboardingStep(step = Number(state.ui.onboardingStep) || 0) {
         await persist({rerender:false});
         closeModal();
         await navigate('today');
-        toast('Guided setup complete. Add detail as your work progresses.');
+        toast('Setup complete.');
         return false;
       }
       state.ui.onboardingStarted = true;
@@ -855,17 +990,39 @@ function renderOnboardingStep(step = Number(state.ui.onboardingStep) || 0) {
   }
 }
 
-function maybeNotifyDueReviews() {
-  if (!state.settings.reminders || !('Notification' in window) || Notification.permission !== 'granted') return;
-  const today = todayKey();
-  if (state.settings.lastReminderDate === today) return;
-  const count = dueReviews(state).length;
-  if (!count) return;
+let reminderTimer = 0;
+async function showSystemNotification(title, body) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  const options = { body, icon: './assets/icons/icon-192.png', tag: title };
   try {
-    new Notification('XENLYF · Reviews due', { body: `${count} review${count===1?'':'s'} need your attention. Retrieve first, then check your notes.`, icon: './assets/icons/icon-192.png' });
-    state.settings.lastReminderDate = today;
-    persist({ rerender: false });
-  } catch (error) { console.warn('Could not show browser reminder:', error); }
+    const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+    if (reg?.showNotification) { await reg.showNotification(title, options); return true; }
+    new Notification(title, options); return true;
+  } catch (error) { console.warn('Could not show notification:', error); return false; }
+}
+
+// Reminds only about Planner tasks that have a start time. Reviews are never reminded.
+async function checkTaskReminders() {
+  if (!state?.settings?.reminders) return;
+  const due = dueTaskReminders(state);
+  if (!due.length) return;
+  const today = todayKey();
+  const keys = new Set((state.settings.remindedTasks || []).filter(k => k.split('|')[1] >= today));
+  for (const { task, minutesLeft, key } of due) {
+    keys.add(key);
+    const body = `${task.title} starts at ${task.startTime} (in ${minutesLeft} min).`;
+    const shown = await showSystemNotification('XENLYF · Task starting soon', body);
+    if (!shown) toast(body);
+  }
+  state.settings.remindedTasks = [...keys].slice(-200);
+  await persist({ rerender: false });
+}
+
+function startTaskReminderLoop() {
+  clearInterval(reminderTimer);
+  reminderTimer = setInterval(checkTaskReminders, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkTaskReminders(); });
+  checkTaskReminders();
 }
 
 async function init() {
@@ -876,7 +1033,7 @@ async function init() {
   render();
   setMenuOpen(mobileSidebarLayout() ? false : desktopSidebarOpen);
   if(state.timer?.running)startTimerLoop();
-  maybeNotifyDueReviews();
+  startTaskReminderLoop();
   // Save any normalised state and make sure the first visit has a durable database entry.
   await persist({rerender:false});
   if('serviceWorker' in navigator && (location.protocol==='https:'||location.hostname==='localhost')){

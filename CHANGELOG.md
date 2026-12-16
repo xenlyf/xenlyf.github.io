@@ -1,5 +1,64 @@
 # Changelog
 
+## 3.3.1 — Expanded study method guide
+
+- Reworked **How to study effectively** so learning can start from prerequisite repair, a worked example, prescribed reading, a diagram or a lecture—not only video watching.
+- Added distinct study approaches for Mathematics, Physics, Physical / Inorganic / Organic Chemistry, Biology and English.
+- Added a six-step question-solving loop: independent attempt, gap diagnosis, explanation study, solution reconstruction, transfer practice and delayed retry.
+- Added four flexible examination-preparation phases and corrected the sample to a realistic 60-minute focused study block, with an explicit note that a 60-minute source video can take longer to study actively.
+- Refined research wording: practice testing and spaced practice are strongly supported; self-explanation, worked examples and interleaving are context-dependent; passive video watching is not presented as a technique ranked by Dunlosky et al.
+- Updated the README, Guide tests, app version and service-worker cache so deployed clients receive the revised guide.
+
+## 3.3.0 — Reliable records, connected workflows and actionable feedback
+
+- Improved local persistence with immutable snapshots, serial saves, timestamped fallback recovery, and explicit save-failure handling instead of silently replacing unreadable data with an empty workspace.
+- Connected Planner tasks to Learning and Study Time. Linked sessions retain their source task; task-to-lecture completion remains explicitly opt-in.
+- Connected scheduled Reviews to Planner tasks. Review-linked tasks complete only after retrieval is rated and are excluded from task-start notifications.
+- Restored and tested the Record Practice action, added mistake classification and correction notes, and added retry records that preserve original attempts.
+- Added useful descriptive feedback: common mistake categories, repeated chapter-level patterns, recent solve-rate trends, retry outcomes, and due-retry suggestions.
+- Updated Guide & Help with a dedicated Connected workflows & reliable records section and added it to the in-app table of contents / help menu.
+- No destructive data migration; existing records remain compatible.
+
+## 3.2.0 — Reliable records, connected workflows and actionable feedback
+
+- Improved local persistence: saves are immutable snapshots in a serial queue; IndexedDB is primary with a timestamped localStorage fallback; if both stores fail or existing data is unreadable, XENLYF reports the problem instead of silently presenting a blank workspace. Fallback use is visibly disclosed.
+- Connected Planner tasks to Study Time: task links prefill subject/chapter/lecture and retain the source task in saved timer/manual sessions. The session history shows the source task title. Changing timer learning links clears the source-task association.
+- Added an explicit per-task option to mark a linked lecture complete when that task is completed. It is off by default; when enabled, completing the task updates the lecture and schedules initial reviews.
+- Connected scheduled reviews to Planner: reviews can be reserved as linked tasks, cannot be completed by a generic checkbox, and become complete only after the retrieval form is submitted with a rating. Review tasks remain excluded from task-start notifications.
+- Fixed and verified the Record Practice route; added follow-up retry records that preserve the original attempt, plus chapter-level mistake patterns, recent solve-rate trends, retry outcomes and a due-retry next-action suggestion.
+- Corrected Today’s task controls so review-linked tasks launch the retrieval form rather than showing a generic completion checkbox.
+- Added connected-workflow tests covering task-to-session provenance, review-to-task completion rules, task-linked lecture completion configuration, practice routes and feedback render output.
+- No destructive storage migration. New record properties are optional and legacy records remain readable.
+
+## 3.0.0 — Reliable practice records and connected workflows
+
+- Fixed the missing `practiceForm()` action used by both the Learning page and lecture action menu. Added validated create/edit/delete question-practice records with subject, chapter and lecture links, set name, attempted/solved/remaining counts, mistake classification, correction, notes and optional retry date.
+- Added Learning feedback summaries for commonly recorded mistake categories and practice records whose retry date is due. The interface labels these as recorded evidence, not diagnoses.
+- Connected Planner tasks to optional subject, chapter and lecture records. A linked task can open Study Time with those links prefilled; starting the timer remains an explicit user action.
+- Added optional chapter prerequisites within a subject, with self-reference and cycle validation. Existing learning history is untouched.
+- Updated Guide & Help and README to explain these workflows and their limitations.
+- No storage schema bump: new properties are optional and legacy records remain readable.
+
+## 2.9.2 — Consistent minimal sidebar control
+
+- Replaced the changing hamburger / X sidebar symbols with one minimal panel/sidebar glyph. The same icon appears on the desktop toggle and the in-drawer mobile close control.
+- Ensured only one sidebar control is visible at a time on mobile: top bar while closed, in-drawer while open. Desktop uses the top-bar toggle only.
+- Updated Guide & Help navigation instructions, version metadata and the service-worker cache. No data model or storage migration.
+
+# Changelog
+
+## 2.9.1 — Study method guide
+
+- Added **How to study effectively** to Guide & help and its table of contents: previewing, active watching, note-taking, understanding, same-day recall, spaced retrieval, question practice, avoiding the illusion of learning, a sample 60-minute lecture cycle, how each step maps to XENLYF features, and the limits of the evidence.
+
+## 2.9.0 — Task reminders, simpler onboarding, help contents
+
+- **Mobile sidebar:** the open drawer now shows exactly one close control (the ✕ inside the drawer). The top-bar hamburger is hidden while the drawer is open; the dark backdrop still closes it by tapping outside.
+- **Task reminders:** replaced the daily "reviews due" notification. Planner tasks with a start time are reminded once, 5 minutes, 10 minutes or a custom 1–180 minutes before the block starts. Reviews, tasks without a start time and completed tasks are never reminded. Reminders are de-duplicated per task and start time, use the service worker for notifications where available, and fall back to an in-app message if permission is denied. They run while the app is open.
+- **Onboarding:** shorter screens with minimal text. The Current Focus field is removed from onboarding and from the profile form. An existing stored focus value is left untouched in the data, so no data is lost.
+- **Guide & Help:** new "How the review system works" section (sequence, ratings, FSRS-7 stability/difficulty/retrievability, intervals, exam boundary, daily capacity, overdue handling) and a "Task reminders" section. Added a table of contents at the top of Guide & help and a Help contents menu from the top-bar help button.
+- Settings migration: `reminderLeadMinutes` (default 10) and `remindedTasks` are added safely; the old `lastReminderDate` is ignored. No schema increment.
+
 ## 2.8.2 — Distinct Guide & Help navigation icon
 
 - Replaced the Guide & Help question-mark icon with a dedicated clipboard/manual icon in the sidebar and top bar. Learning keeps the graduation-cap icon.

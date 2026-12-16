@@ -1,10 +1,10 @@
 {
   "name": "xenlyf-2",
-  "version": "2.8.2",
+  "version": "3.3.1",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node tests/run-smoke.mjs && node tests/check-build.mjs"
+    "test": "node tests/run-db-tests.mjs && node tests/run-smoke.mjs && node tests/run-features-2-9.mjs && node tests/run-connected-workflows.mjs && node tests/check-build.mjs"
   },
   "description": "Standalone local-first PWA. No build step or runtime dependency required."
 }

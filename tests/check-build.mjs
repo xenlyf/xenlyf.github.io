@@ -22,22 +22,26 @@ const { icon } = await import('../assets/js/ui.js');
 
 assert.match(html, /<script type="module" src="\.\/assets\/js\/app\.js"><\/script>/);
 assert.match(html, /Content-Security-Policy/);
-assert.match(html, /XENLYF 2\.8/);
-assert.equal(manifest.name.startsWith('XENLYF 2.8'), true);
+assert.match(html, /XENLYF 3\.3/);
+assert.equal(manifest.name.startsWith('XENLYF 3.3'), true);
 assert.equal(manifest.display, 'standalone');
-assert.match(sw, /xenlyf-shell-v2\.8\.2/);
+assert.match(sw, /xenlyf-shell-v3\.3\.1/);
 
 // In-app Guide entry points and updated explanations.
-assert.match(views, /data-page="guide"[^>]*aria-label="Open guide and help"/);
+assert.match(views, /data-action="open-help-menu"[^>]*aria-label="Help contents"/);
 assert.match(views, /Guide & help/);
 assert.match(views, /function renderGuide\(s\)/);
 for (const phrase of [
   'First-time setup', 'How each area works', 'Planner outcomes do not auto-link to tasks',
   'Local data means you own the backups', 'FSRS-7 scheduling', 'Find next free slot',
-  'hamburger menu in the top bar opens or closes the mobile drawer and collapses or restores the desktop sidebar',
+  'same minimal sidebar icon opens or closes the drawer and collapses or restores the desktop sidebar',
   'Define your own academic stages', 'there are no fixed presets', 'Data drops and problem investigations',
   'A data drop records what you noticed', 'worked examples',
+  'Connected workflows & reliable records', 'Planner task → Study Time', 'Complete linked lecture when this task is completed',
+  'Record Practice and retries', 'How saving is protected',
 ]) assert.ok(views.includes(phrase), `Guide missing: ${phrase}`);
+assert.match(views, /id=\"guide-connected-workflows\"/);
+assert.match(views, /guide-connected-workflows/);
 assert.match(app, /guide:'Guide & help'/);
 assert.match(app, /action==='open-guide'/);
 assert.match(app, /function bindLectureCountMode/);
@@ -58,11 +62,11 @@ assert.match(changelog, /2\.8\.0 — Flexible chapter lecture counts/);
 // Step-by-step onboarding: one screen per decision, with saved progress and resume actions.
 for (const phrase of [
   'const ONBOARDING_STEPS', 'function onboardingProgress(step)', 'function renderOnboardingStep(step',
-  'Step ${step + 1} of ${ONBOARDING_STEPS.length}', 'Welcome to XENLYF', 'Your profile', 'Your subjects',
-  'Your academic stages', 'Your first chapter', 'Your workspace is ready to use',
+  'Step ${step + 1} of ${ONBOARDING_STEPS.length}', 'title: \'Welcome\'', 'title: \'About you\'', 'title: \'Subjects\'',
+  'title: \'Stages\'', 'title: \'First chapter\'', 'You’re ready.',
   'onboarding-back', 'onboarding-skip-step', 'onboarding-skip', 'start-onboarding',
   'state.ui.onboardingStep = current + 1', 'state.ui.onboardingDismissed = true',
-  'This step saves when you continue', 'latest completed step is saved', 'reopening the app resumes the wizard',
+  'Progress is saved.', 'latest completed step is saved', 'reopening the app resumes the wizard',
 ]) assert.ok(app.includes(phrase), `Onboarding missing: ${phrase}`);
 assert.match(data, /onboardingStarted: false, onboardingStep: 0/);
 assert.match(data, /base\.ui\.onboardingStep = Math\.max\(0, Math\.min\(5/);
@@ -186,15 +190,18 @@ const shell = renderShell(defaultState(), 'today');
 assert.match(shell, /class="sidebar-scrim" data-action="close-menu"/);
 assert.match(shell, /class="icon-button sidebar-close" data-action="toggle-menu"/);
 assert.match(shell, /class="topbar-action sidebar-toggle" data-action="toggle-menu" aria-expanded="true"/);
-assert.match(shell, /M4 6h16M4 12h16M4 18h16/);
-assert.match(shell, /Open guide and help/);
+assert.match(shell, /<rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"\/><path d=\"M9 3v18\"/);
+assert.match(shell, /Help contents/);
 assert.match(views, /icon\('clipboardList',17\)/);
 assert.match(data, /id: 'learning', label: 'Learning', icon: 'graduationCap'/);
 assert.match(views, /icon\('clipboardList',16\)/);
 assert.notEqual(icon('graduationCap'), icon('clipboardList'), 'Learning and Guide & Help must render different SVG artwork');
 assert.match(shell, /m2 10 10-5 10 5-10 5-10-5Z/);
 assert.match(shell, /<rect x=\"5\" y=\"4\" width=\"14\" height=\"17\" rx=\"2\"/);
-assert.doesNotMatch(shell, /icon\('sidebar'/);
+assert.match(shell, /class=\"icon-button sidebar-close\"[^>]*>\s*<svg class=\"icon\" width=\"18\" height=\"18\"/);
+assert.match(shell, /class=\"topbar-action sidebar-toggle\"[^>]*>\s*<svg class=\"icon\" width=\"18\" height=\"18\"/);
+assert.equal((shell.match(/<rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"\/><path d=\"M9 3v18\"\/?>/g) || []).length, 2, 'same sidebar glyph appears on both controls');
+assert.doesNotMatch(shell, /icon\('close'/);
 assert.match(shell, /data-action="toggle-menu" aria-expanded="false" aria-controls="sidebar"/);
 assert.match(app, /if\(event\.key==='Escape'&&menuOpen\)\{setMenuOpen\(false\);return;\}/);
 assert.match(app, /page='today';state\.ui\.activePage='today';rebalanceAdaptiveReviews\(state\)/);
@@ -203,14 +210,16 @@ assert.match(app, /function toggleSidebar\(\)/);
 assert.match(app, /desktopSidebarOpen/);
 assert.match(app, /if\s*\(mobileSidebarLayout\(\)\)\s*setMenuOpen\(false\)/);
 assert.match(css, /body\.sidebar-collapsed \.sidebar/);
+assert.match(css, /\.sidebar-close \{ display:none; flex:none; \}/);
 assert.match(css, /\.sidebar-close \{ display:grid; position:relative; z-index:3; \}/);
+assert.doesNotMatch(css, /close-icon-(desktop|mobile)/);
 assert.match(views, /Repeat week next week/);
 assert.match(app, /function copyDisplayedWeekToNext\(\)/);
 assert.match(data, /copiedFromWeek/);
 assert.match(app, /copyOneOffTasksToNextWeek/);
 assert.match(app, /Weekly outcomes are not copied/);
 
-assert.match(app, /state\.settings=\{theme:'system',reminders:false,compact:false,showWeekends:true,reviewDailyCapacity:22\}/);
+assert.match(app, /state\.settings=\{theme:'system',reminders:false,reminderLeadMinutes:10,remindedTasks:\[\],compact:false,showWeekends:true,reviewDailyCapacity:22\}/);
 assert.match(css, /\.sidebar-scrim\.visible \{ opacity:1; visibility:visible; pointer-events:auto;/);
 assert.match(css, /\.sidebar-toggle \{ position:relative; z-index:42; touch-action:manipulation; \}/);
 
@@ -282,7 +291,7 @@ for (const [label, text] of [['views', views], ['app', app], ['README', readme],
 for (const route of ['today', 'learning', 'study', 'reviews', 'planner', 'ritual', 'command', 'problems', 'settings', 'guide']) {
   assert.match(renderPage(defaultState(), route), /<h1>/, `route ${route} should render a page heading`);
 }
-assert.match(renderShell(defaultState(), 'today'), /Open guide and help/);
+assert.match(renderShell(defaultState(), 'today'), /Help contents/);
 const commandView = renderPage(defaultState(), 'command');
 assert.match(commandView, /Your three long-term directions/);
 for (const label of ['Wealth','Strength','Intelligence','Long-term goals','actions this week','Open Planner']) assert.ok(commandView.includes(label), `Command Centre missing ${label}`);
