@@ -1,4 +1,4 @@
-# XENLYF 3.3.3
+# XENLYF 3.3.4
 ## Guided onboarding
 
 On a first visit with an empty workspace, XENLYF opens a six-screen wizard rather than presenting one long setup form:
@@ -56,6 +56,7 @@ Then open <http://localhost:8000> in a modern browser. Keep the browser profile 
 - **Study time:** start, pause, resume, stop-and-save, manual sessions, optional subject / chapter / lecture links, and subject / activity summaries.
 - **Exams:** one examination with multiple learning areas, separate coverage per area, subject-specific practice-test results, and a Cross-exam Syllabus Matrix that links one canonical chapter to several exams with independent preparation coverage.
 - **Planner:** seven-day view, weekly outcomes, priorities, daily tasks, optional start/end time blocks, next-free-slot suggestions, overlap prevention, and advanced recurring schedules.
+- **Recovery:** resolve overdue tasks by rescheduling, splitting or intentionally skipping; recover overdue reviews by retrieving now or choosing a new date. Preserves missed dates, parent tasks and skip reasons.
 - **Ritual & vision:** morning intention, priorities, evening reflection, routines, daily principles, and vision milestones. It is reserved for daily direction and long-term ambitions; it does not contain data drops or problem investigations.
 - **Command Centre:** three compact areas—Wealth, Strength, and Intelligence—with expandable goal details, measurable milestones, and pillar-linked actions. Use Planner for dated work; use Command Centre for long-term direction.
 - **Problem solving:** the single home for recent data drops, behavioural observations, problem investigations, preventive measures, and an editable recovery script. Record observations from any life area here, then investigate repeated or consequential patterns.

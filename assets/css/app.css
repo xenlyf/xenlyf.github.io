@@ -553,3 +553,12 @@ td strong { font-size:11px; }
 .reminder-lead { display:inline-flex; gap:8px; align-items:center; flex-wrap:wrap; }
 
 .task-learning-link{display:block;color:var(--accent);font-size:11px;margin-top:4px}
+
+/* Missed-item recovery queue */
+.recovery-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}
+.recovery-row:last-child{border-bottom:0}
+.recovery-main{display:grid;gap:4px;min-width:0}
+.recovery-main strong{overflow-wrap:anywhere}
+.recovery-main small{color:var(--muted);line-height:1.45}
+.recovery-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap;flex:none}
+@media(max-width:720px){.recovery-row{align-items:flex-start;flex-direction:column}.recovery-actions{justify-content:flex-start;width:100%}.recovery-actions .button{flex:1 1 auto}}

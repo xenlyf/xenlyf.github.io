@@ -4,12 +4,41 @@ import {
   upcomingReviews, todayKey, currentTimerMs, examSubjectIds, detachSubjectFromExams,
   createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews,
   updateFSRSMemory, fsrsNextInterval, nextTaskDate, taskTimeConflict,
-  taskDurationMinutes, suggestNextTimeSlot, recurrenceLabel, copyOneOffTasksToNextWeek, reorderAcademicStages,
+  taskDurationMinutes, suggestNextTimeSlot, recurrenceLabel, copyOneOffTasksToNextWeek, reorderAcademicStages, isTaskClosed, overdueTasks, overdueReviews,
 } from '../assets/js/data.js';
 import { renderPage, renderShell } from '../assets/js/views.js';
 
 const state = defaultState();
-assert.equal(APP_VERSION, '3.3.3');
+assert.equal(APP_VERSION, '3.3.4');
+const recoveryData = {
+  tasks: [
+    { id: 'missed-old', title: 'Old task', date: '2026-12-10', done: false },
+    { id: 'missed-new', title: 'Newer task', date: '2026-12-15', done: false },
+    { id: 'done-task', title: 'Completed task', date: '2026-12-10', done: true },
+    { id: 'skipped-task', title: 'Skipped task', date: '2026-12-10', done: false, recoveryStatus: 'skipped' },
+    { id: 'split-task', title: 'Split parent', date: '2026-12-10', done: false, recoveryStatus: 'split' },
+    { id: 'linked-review-task', title: 'Review task', date: '2026-12-10', done: false, reviewId: 'review-1' },
+  ],
+  reviews: [
+    { id: 'review-old', dueDate: '2026-12-09', completedAt: null },
+    { id: 'review-new', dueDate: '2026-12-15', completedAt: null },
+    { id: 'review-done', dueDate: '2026-12-01', completedAt: '2026-12-01' },
+  ],
+};
+assert.equal(isTaskClosed(recoveryData.tasks[3]), true);
+assert.deepEqual(overdueTasks(recoveryData, '2026-12-16').map(task => task.id), ['missed-old', 'missed-new']);
+assert.deepEqual(overdueReviews(recoveryData, '2026-12-16').map(review => review.id), ['review-old', 'review-new']);
+const recoveryViewState = defaultState();
+recoveryViewState.tasks.push({ id: 'recover-task', title: 'Complete mechanics worksheet', date: '2000-01-01', done: false, priority: 'high' });
+recoveryViewState.tasks.push({ id: 'skip-history', title: 'Old optional task', date: '2000-01-01', done: false, recoveryStatus: 'skipped', skipReason: 'No longer relevant', lastRecoveredAt: '2026-12-15T10:00:00.000Z' });
+recoveryViewState.reviews.push({ id: 'recover-review', lectureId: 'missing-lecture', phase: 'adaptive', dueDate: '2000-01-02', targetDate: '2000-01-02', completedAt: null });
+const recoveryMarkup = renderPage(recoveryViewState, 'recovery');
+assert.match(recoveryMarkup, /Complete mechanics worksheet/);
+assert.match(recoveryMarkup, /Review now/);
+assert.match(recoveryMarkup, /Skip intentionally/);
+assert.match(recoveryMarkup, /No longer relevant/);
+assert.match(renderPage(recoveryViewState, 'today'), /Open Recovery/);
+
 const onboardingDefaults = defaultState();
 assert.equal(onboardingDefaults.ui.onboardingStep, 0);
 assert.equal(onboardingDefaults.ui.onboardingStarted, false);
@@ -21,6 +50,15 @@ assert.equal(onboardingResume.ui.onboardingDismissed, false);
 const onboardingClamped = normaliseState({ ui: { onboardingStep: 99 } });
 assert.equal(onboardingClamped.ui.onboardingStep, 5);
 assert.equal(STORAGE_SCHEMA, 6);
+const preservedRecoveryMetadata = normaliseState({
+  tasks: [{ id: 'meta-task', title: 'Keep recovery metadata', date: '2000-01-01', done: false, recoveryStatus: 'skipped', skipReason: 'Not needed', originalMissedDate: '1999-12-31', recoveryRescheduleCount: 2 }],
+  reviews: [{ id: 'meta-review', lectureId: 'meta-lecture', dueDate: '2000-01-01', completedAt: null, deferCount: 3, originalDueDate: '1999-12-01', deferReason: 'Busy' }],
+});
+assert.equal(preservedRecoveryMetadata.tasks[0].recoveryStatus, 'skipped');
+assert.equal(preservedRecoveryMetadata.tasks[0].skipReason, 'Not needed');
+assert.equal(preservedRecoveryMetadata.tasks[0].recoveryRescheduleCount, 2);
+assert.equal(preservedRecoveryMetadata.reviews[0].deferCount, 3);
+assert.equal(preservedRecoveryMetadata.reviews[0].deferReason, 'Busy');
 assert.equal(state.schema, 6);
 assert.deepEqual(state.chapterExamMappings, []);
 assert.equal(state.settings.reviewDailyCapacity, 22);

@@ -1,8 +1,8 @@
 import { loadState, saveState, clearState } from './db.js';
 import {
-  defaultState, normaliseState, createId, todayKey, addDays, formatDate, formatDuration, sortAcademicStages, chapterLectureCountMode,
+  defaultState, normaliseState, createId, todayKey, addDays, parseDate, formatDate, formatDuration, sortAcademicStages, chapterLectureCountMode,
   currentTimerMs, dueReviews, dueTaskReminders, reminderLeadMinutes, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams,
-  createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews, normalizeReviewQuality, nextTaskDate, taskTimeConflict, suggestNextTimeSlot, copyOneOffTasksToNextWeek, reorderAcademicStages, escapeHTML as e,
+  createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews, normalizeReviewQuality, nextTaskDate, taskTimeConflict, suggestNextTimeSlot, copyOneOffTasksToNextWeek, reorderAcademicStages, isTaskClosed, nearestExamDateForLecture, escapeHTML as e,
 } from './data.js';
 import {
   openModal, closeModal, toast, field, selectOptions, confirmDialog, actionButton, icon,
@@ -97,7 +97,7 @@ function render() {
   $$('.nav-link, .dock-item').forEach(el => el.classList.toggle('active', el.dataset.page === page));
   $('.mobile-dock [data-action="toggle-menu"]')?.classList.toggle('active', !['today','learning','study','planner'].includes(page));
   const crumb = $('.crumb strong');
-  if (crumb) crumb.textContent = ({today:'Today',learning:'Learning',study:'Study time',reviews:'Reviews',planner:'Planner',ritual:'Ritual & vision',command:'Command centre',problems:'Problem solving',settings:'Settings & data',guide:'Guide & help'})[page] || 'Today';
+  if (crumb) crumb.textContent = ({today:'Today',learning:'Learning',study:'Study time',reviews:'Reviews',planner:'Planner',recovery:'Recovery',ritual:'Ritual & vision',command:'Command centre',problems:'Problem solving',settings:'Settings & data',guide:'Guide & help'})[page] || 'Today';
   const profile = $('.profile-mini span');
   if (profile) profile.textContent = state.profile.name || 'Your workspace';
   const avatar = $('.profile-mini .avatar');
@@ -526,6 +526,140 @@ function copyDisplayedWeekToNext() {
   });
 }
 
+function recoveryTask(taskId) {
+  return state.tasks.find(task => task.id === taskId && !task.done && !isTaskClosed(task) && !task.reviewId && task.date < todayKey());
+}
+
+function recoveryRescheduleTask(taskId) {
+  const task = recoveryTask(taskId);
+  if (!task) return toast('This task is no longer in the recovery queue.', 'error');
+  openModal({
+    title: 'Reschedule missed task',
+    subtitle: 'Choose a date you can realistically protect. The original missed date stays in the record.',
+    content: `${field('New date','date',todayKey(),'date',{required:true})}<div class="form-grid">${field('Start time (optional)','startTime',task.startTime||'','time')}${field('End time (optional)','endTime',task.endTime||'','time')}</div><p class="field-hint">Leave both times blank for flexible work. A new date must be today or later. Existing time blocks are checked for conflicts.</p>`,
+    onSubmit: async fd => {
+      const date = val(fd, 'date');
+      const startTime = val(fd, 'startTime');
+      const endTime = val(fd, 'endTime');
+      if (!date || date < todayKey()) throw new Error('Choose today or a future date.');
+      if (Boolean(startTime) !== Boolean(endTime)) throw new Error('Set both start and end times, or leave both blank.');
+      if (startTime && endTime <= startTime) throw new Error('The end time must be later than the start time.');
+      const conflict = taskTimeConflict({ date, startTime, endTime }, state.tasks, task.id);
+      if (conflict) throw new Error(`This time overlaps “${conflict.title}”. Choose another time or leave the block flexible.`);
+      const missedDate = task.date;
+      task.originalMissedDate ||= missedDate;
+      task.lastMissedDate = missedDate;
+      task.recoveryRescheduleCount = Math.max(0, Number(task.recoveryRescheduleCount) || 0) + 1;
+      task.lastRecoveredAt = new Date().toISOString();
+      task.recoveryStatus = 'rescheduled';
+      task.date = date;
+      task.startTime = startTime;
+      task.endTime = endTime;
+      await persist();
+      toast(`Task rescheduled for ${formatDate(date)}. It remains incomplete until you do it.`);
+    },
+  });
+}
+
+function recoverySplitTask(taskId) {
+  const task = recoveryTask(taskId);
+  if (!task) return toast('This task is no longer in the recovery queue.', 'error');
+  openModal({
+    title: 'Break task into smaller steps',
+    subtitle: 'The original task will stay in your records as the parent; the new steps will be added as separate tasks.',
+    content: `${field('Smaller steps (one per line)','subtasks','','textarea',{required:true,placeholder:'Open the chapter and list the subtopics\nSolve five basic questions\nCheck answers and record mistakes'})}${field('Date for the new steps','date',todayKey(),'date',{required:true})}<p class="field-hint">Enter 2–10 concrete actions. Keep each one small enough to start without another planning session. New steps are flexible tasks without copied time blocks or repeat rules.</p>`,
+    onSubmit: async fd => {
+      const lines = val(fd, 'subtasks').split('\n').map(line => line.trim()).filter(Boolean);
+      const date = val(fd, 'date');
+      if (lines.length < 2) throw new Error('Enter at least two smaller steps, one per line.');
+      if (lines.length > 10) throw new Error('Keep the breakdown to 10 steps or fewer.');
+      if (!date || date < todayKey()) throw new Error('Choose today or a future date.');
+      const missedDate = task.date;
+      const created = lines.map(title => ({
+        ...task,
+        id: createId('task'), title, date, done: false, completedAt: null,
+        reviewId: '', startTime: '', endTime: '', completeLinkedLecture: false,
+        recurring: 'none', recurrence: { frequency: 'none', interval: 1, weekdays: [], until: '', maxOccurrences: 0, occurrenceNumber: 1, anchorDay: Number(date.slice(8, 10)) || 1 },
+        recoveryStatus: '', recoveryRescheduleCount: 0, lastMissedDate: '', lastRecoveredAt: '', parentTaskId: task.id, originalMissedDate: missedDate,
+        notes: [task.notes, `Smaller step created from: ${task.title}`].filter(Boolean).join('\n'),
+        createdAt: new Date().toISOString(),
+      }));
+      task.originalMissedDate ||= missedDate;
+      task.recoveryStatus = 'split';
+      task.splitAt = new Date().toISOString();
+      task.splitIntoIds = created.map(item => item.id);
+      task.lastRecoveredAt = task.splitAt;
+      state.tasks.push(...created);
+      await persist();
+      toast(`${created.length} smaller tasks created. The original task was retained as their parent record.`);
+    },
+  });
+}
+
+function recoverySkipTask(taskId) {
+  const task = recoveryTask(taskId);
+  if (!task) return toast('This task is no longer in the recovery queue.', 'error');
+  openModal({
+    title: 'Intentionally skip this task?',
+    subtitle: 'This archives it from active planning without deleting its history or marking it complete.',
+    content: `${field('Why are you skipping it?','reason','','textarea',{required:true,placeholder:'No longer relevant, replaced by another action, or not worth doing now.'})}`,
+    submitLabel: 'Skip and archive',
+    onSubmit: async fd => {
+      const reason = val(fd, 'reason');
+      if (!reason) throw new Error('Record a short reason before archiving this task.');
+      task.originalMissedDate ||= task.date;
+      task.recoveryStatus = 'skipped';
+      task.skipReason = reason;
+      task.skippedAt = new Date().toISOString();
+      task.lastRecoveredAt = task.skippedAt;
+      await persist();
+      toast('Task intentionally skipped and retained in your recovery history.');
+    },
+  });
+}
+
+function recoveryDeferReview(reviewId) {
+  const review = state.reviews.find(item => item.id === reviewId && !item.completedAt);
+  if (!review) return toast('This review is no longer active.', 'error');
+  const defaultDate = todayKey(addDays(new Date(), 1));
+  const examDate = nearestExamDateForLecture(state, review.lectureId, todayKey());
+  const lastReviewDate = examDate ? todayKey(addDays(parseDate(examDate), -1)) : '';
+  if (examDate && lastReviewDate <= todayKey()) return toast(`This review must be completed today before the exam on ${formatDate(examDate)}. Use Review now.`, 'error');
+  const examHint = examDate ? ` The next exam is ${formatDate(examDate)}, so schedule no later than ${formatDate(lastReviewDate)}.` : '';
+  openModal({
+    title: 'Reschedule missed review',
+    subtitle: 'Deferring changes the due date; it does not count as recall. The next FSRS interval is calculated after you actually complete the review.',
+    content: `${field('New review date','date',defaultDate,'date',{required:true})}${field('Reason / context (optional)','reason',review.deferReason||'','textarea',{placeholder:'e.g. Today is already full; protect a 20-minute block tomorrow.'})}<p class="field-hint">Choose tomorrow or a later date. You can also leave the review overdue and use Review now whenever you are ready.${examHint}</p>`,
+    onSubmit: async fd => {
+      const date = val(fd, 'date');
+      if (!date || date <= todayKey()) throw new Error('Choose tomorrow or a later date, or use Review now to complete it today.');
+      if (examDate && date > lastReviewDate) {
+        throw new Error(`This review must happen before the upcoming exam. The latest allowed review date is ${formatDate(lastReviewDate)}.`);
+      }
+      const previousDate = review.dueDate;
+      review.originalDueDate ||= previousDate;
+      review.lastDeferredFrom = previousDate;
+      review.deferCount = Math.max(0, Number(review.deferCount) || 0) + 1;
+      review.deferredAt = new Date().toISOString();
+      review.deferReason = val(fd, 'reason');
+      review.targetDate = date;
+      review.dueDate = date;
+      const linkedTask = state.tasks.find(task => task.reviewId === review.id && !task.done);
+      if (linkedTask) {
+        const clash = taskTimeConflict({ date, startTime: linkedTask.startTime, endTime: linkedTask.endTime }, state.tasks, linkedTask.id);
+        linkedTask.date = date;
+        if (clash) {
+          linkedTask.startTime = '';
+          linkedTask.endTime = '';
+          linkedTask.notes = [linkedTask.notes, `Time block cleared when the linked review was moved because it overlapped “${clash.title}”.`].filter(Boolean).join('\n');
+        }
+      }
+      await persist();
+      toast(`Review moved to ${formatDate(date)}. It is still incomplete.`);
+    },
+  });
+}
+
 async function toggleTask(id) {
   const t = state.tasks.find(x => x.id === id);
   if (!t) return;
@@ -781,6 +915,10 @@ async function handleAction(action) {
   if(action.startsWith('delete-practice:')) {const id=action.split(':')[1];return confirmDialog({title:'Delete practice record?',message:'Remove this question-practice record and its mistake classification?',confirmLabel:'Delete record',destructive:true,onConfirm:async()=>{state.practices=state.practices.filter(item=>item.id!==id);await persist();}});}
   if(action==='suggest-task-time') {const date=$('#field-date')?.value;const duration=Number($('#field-suggestDuration')?.value)||60;const slot=suggestNextTimeSlot(date,state.tasks,duration);if(!slot)return toast('No free slot of that length remains between 07:00 and 22:00. Try another day or a shorter block.','error');$('#field-startTime').value=slot.startTime;$('#field-endTime').value=slot.endTime;toast(`Suggested ${slot.startTime}–${slot.endTime}. You can still adjust it.`);return;}
   if(action==='new-task') return taskForm();
+  if(action.startsWith('recovery-reschedule-task:')) return recoveryRescheduleTask(action.split(':')[1]);
+  if(action.startsWith('recovery-split-task:')) return recoverySplitTask(action.split(':')[1]);
+  if(action.startsWith('recovery-skip-task:')) return recoverySkipTask(action.split(':')[1]);
+  if(action.startsWith('recovery-defer-review:')) return recoveryDeferReview(action.split(':')[1]);
   if(action.startsWith('new-task-date:')) return taskForm(null,action.split(':')[1]);
   if(action.startsWith('new-pillar-task:')) return taskForm(null,'',action.split(':')[1]);
   if(action.startsWith('edit-task:')) return taskForm(state.tasks.find(x=>x.id===action.split(':')[1]));
@@ -831,7 +969,7 @@ async function handleAction(action) {
   if(action.startsWith('theme:')) {state.settings.theme=action.split(':')[1];await persist();toast('Theme updated.');return;}
   if(action==='calendar-prev') {calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()-1,1);render();return;}
   if(action==='calendar-next') {calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()+1,1);render();return;}
-  if(action==='review-unfinished') {const list=state.tasks.filter(t=>!t.done&&t.date<=todayKey());showModalActions('Unfinished tasks',`${list.length} incomplete task(s) are dated today or earlier. Edit them one by one and choose a realistic date.`,list.slice(0,8).map(t=>({label:`Reschedule · ${t.title}`,action:`edit-task:${t.id}`})));return;}
+  if(action==='review-unfinished') return navigate('recovery');
   if(action==='export-json') return downloadBackup();
   if(action==='copy-backup') return copyBackup();
   if(action==='import-json') return importBackup();

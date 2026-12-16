@@ -92,4 +92,4 @@ const plannerHtml = renderPage(learningState, 'planner');
 assert.ok(plannerHtml.includes('start-task-study:task-1'), 'Planner linked task exposes study-session action');
 for (const phrase of ['Practice feedback', 'Conceptual', 'Retry queue', 'Recent practice records', 'Could not identify the variable relation', 'Prerequisites: Arithmetic']) assert.ok(learningHtml.includes(phrase), `Learning view missing ${phrase}`);
 
-console.log('XENLYF 3.0 feature tests passed.');
+console.log('XENLYF feature tests passed.');

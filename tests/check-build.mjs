@@ -25,7 +25,7 @@ assert.match(html, /Content-Security-Policy/);
 assert.match(html, /XENLYF 3\.3/);
 assert.equal(manifest.name.startsWith('XENLYF 3.3'), true);
 assert.equal(manifest.display, 'standalone');
-assert.match(sw, /xenlyf-shell-v3\.3\.3/);
+assert.match(sw, /xenlyf-shell-v3\.3\.4/);
 assert.match(views, /id=\"live-clock\" class=\"top-clock\"/);
 assert.doesNotMatch(views, /class=\"top-date\"/);
 assert.match(app, /function startLiveClock\(\)/);
@@ -301,10 +301,20 @@ for (const [label, text] of [['views', views], ['app', app], ['README', readme],
   assert.doesNotMatch(text, /Attack Mode/i, `${label} should not mention the removed framework name`);
 }
 
-for (const route of ['today', 'learning', 'study', 'reviews', 'planner', 'ritual', 'command', 'problems', 'settings', 'guide']) {
+for (const route of ['today', 'learning', 'study', 'reviews', 'planner', 'recovery', 'ritual', 'command', 'problems', 'settings', 'guide']) {
   assert.match(renderPage(defaultState(), route), /<h1>/, `route ${route} should render a page heading`);
 }
 assert.match(renderShell(defaultState(), 'today'), /Help contents/);
+assert.match(renderShell(defaultState(), 'today'), />Recovery<\/span>/);
+assert.match(renderPage(defaultState(), 'recovery'), /Missed Planner tasks/);
+assert.match(renderPage(defaultState(), 'recovery'), /Overdue reviews/);
+assert.match(renderPage(defaultState(), 'recovery'), /No missed tasks/);
+assert.match(views, /data-action=\"recovery-reschedule-task:/);
+assert.match(app, /function recoverySplitTask\(/);
+assert.match(app, /function recoverySkipTask\(/);
+assert.match(app, /function recoveryDeferReview\(/);
+assert.match(app, /if \(lines.length > 10\) throw new Error/);
+assert.match(app, /task.date < todayKey\(\)/);
 const commandView = renderPage(defaultState(), 'command');
 assert.match(commandView, /Your three long-term directions/);
 for (const label of ['Wealth','Strength','Intelligence','Long-term goals','actions this week','Open Planner']) assert.ok(commandView.includes(label), `Command Centre missing ${label}`);

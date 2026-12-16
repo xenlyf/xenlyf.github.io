@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.3.4 — Missed task and review recovery
+
+- Added a dedicated Recovery workspace for incomplete Planner tasks whose dates have passed and retrieval reviews that remain overdue.
+- Added explicit task recovery actions: reschedule to today or a future date (with optional conflict-checked time block), split into 2–10 smaller one-off tasks while retaining the parent record, or intentionally skip with a required reason.
+- Added review recovery actions: complete the retrieval now and record recall quality, or move the review to a chosen future date without marking it complete. Manual deferrals respect the next linked exam boundary; if no future date fits, XENLYF directs the user to review now.
+- Linked a deferred review's Planner block to its new date; if the old time conflicts, the time block is cleared with an explanatory note.
+- Kept recovery history visible for skipped and split parent tasks; closed tasks are excluded from active Today / Planner views and weekly planning counts.
+- Added a Today shortcut when overdue tasks or reviews exist, plus guide and Help coverage explaining recovery priorities, preserved history, and why missed work is never auto-completed or automatically rolled forward.
+- Added automated tests for overdue queue filtering, recovery rendering, route availability, action wiring and service-worker versioning. No storage-schema migration is required.
+
 ## 3.3.3 — Reliable sidebar state and section navigation
 
 - Made sidebar toggle visibility state-driven: when the sidebar is open, only the close control inside it is shown; the top-bar toggle is hidden and removed from keyboard navigation. When the sidebar is closed, the top-bar opener is available.
@@ -62,6 +72,16 @@
 - Updated Guide & Help navigation instructions, version metadata and the service-worker cache. No data model or storage migration.
 
 # Changelog
+
+## 3.3.4 — Missed task and review recovery
+
+- Added a dedicated Recovery workspace for incomplete Planner tasks whose dates have passed and retrieval reviews that remain overdue.
+- Added explicit task recovery actions: reschedule to today or a future date (with optional conflict-checked time block), split into 2–10 smaller one-off tasks while retaining the parent record, or intentionally skip with a required reason.
+- Added review recovery actions: complete the retrieval now and record recall quality, or move the review to a chosen future date without marking it complete. Manual deferrals respect the next linked exam boundary; if no future date fits, XENLYF directs the user to review now.
+- Linked a deferred review's Planner block to its new date; if the old time conflicts, the time block is cleared with an explanatory note.
+- Kept recovery history visible for skipped and split parent tasks; closed tasks are excluded from active Today / Planner views and weekly planning counts.
+- Added a Today shortcut when overdue tasks or reviews exist, plus guide and Help coverage explaining recovery priorities, preserved history, and why missed work is never auto-completed or automatically rolled forward.
+- Added automated tests for overdue queue filtering, recovery rendering, route availability, action wiring and service-worker versioning. No storage-schema migration is required.
 
 ## 2.9.1 — Study method guide
 
@@ -152,6 +172,16 @@
 - Updated the PWA shell cache and displayed version to 2.3.0.
 
 # Changelog
+
+## 3.3.4 — Missed task and review recovery
+
+- Added a dedicated Recovery workspace for incomplete Planner tasks whose dates have passed and retrieval reviews that remain overdue.
+- Added explicit task recovery actions: reschedule to today or a future date (with optional conflict-checked time block), split into 2–10 smaller one-off tasks while retaining the parent record, or intentionally skip with a required reason.
+- Added review recovery actions: complete the retrieval now and record recall quality, or move the review to a chosen future date without marking it complete. Manual deferrals respect the next linked exam boundary; if no future date fits, XENLYF directs the user to review now.
+- Linked a deferred review's Planner block to its new date; if the old time conflicts, the time block is cleared with an explanatory note.
+- Kept recovery history visible for skipped and split parent tasks; closed tasks are excluded from active Today / Planner views and weekly planning counts.
+- Added a Today shortcut when overdue tasks or reviews exist, plus guide and Help coverage explaining recovery priorities, preserved history, and why missed work is never auto-completed or automatically rolled forward.
+- Added automated tests for overdue queue filtering, recovery rendering, route availability, action wiring and service-worker versioning. No storage-schema migration is required.
 
 ## 2.2.0 — Cross-exam syllabus matrix
 

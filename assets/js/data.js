@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.3.3';
+export const APP_VERSION = '3.3.4';
 export const STORAGE_SCHEMA = 6;
 
 export const LECTURE_COUNT_MODES = [
@@ -65,6 +65,7 @@ export const NAV = [
   { id: 'study', label: 'Study time', icon: 'timer' },
   { id: 'reviews', label: 'Reviews', icon: 'repeat' },
   { id: 'planner', label: 'Planner', icon: 'calendar' },
+  { id: 'recovery', label: 'Recovery', icon: 'clock' },
   { id: 'ritual', label: 'Ritual & vision', icon: 'compass' },
   { id: 'command', label: 'Command centre', icon: 'target' },
   { id: 'problems', label: 'Problem solving', icon: 'scan-search' },
@@ -439,14 +440,28 @@ export function nextTaskDate(task, completionDate = todayKey()) {
   return '';
 }
 
+export function isTaskClosed(task = {}) {
+  return Boolean(task.archivedAt) || ['skipped', 'split', 'archived'].includes(task.recoveryStatus);
+}
+
+export function overdueTasks(state, date = todayKey()) {
+  return (state.tasks || []).filter(task => !task.done && !isTaskClosed(task) && !task.reviewId && dateKey(task.date) < date)
+    .sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)) || String(a.title || '').localeCompare(String(b.title || '')));
+}
+
+export function overdueReviews(state, date = todayKey()) {
+  return (state.reviews || []).filter(review => !review.completedAt && dateKey(review.dueDate) < date)
+    .sort((a, b) => dateKey(a.dueDate).localeCompare(dateKey(b.dueDate)) || String(b.learningDate || '').localeCompare(String(a.learningDate || '')));
+}
+
 export function taskTimeConflict(candidate, tasks = [], ignoreId = '') {
   if (!candidate?.startTime || !candidate?.endTime || !candidate?.date) return null;
-  return tasks.find(other => other.id !== ignoreId && other.date === candidate.date && other.startTime && other.endTime && candidate.startTime < other.endTime && candidate.endTime > other.startTime) || null;
+  return tasks.find(other => other.id !== ignoreId && !isTaskClosed(other) && other.date === candidate.date && other.startTime && other.endTime && candidate.startTime < other.endTime && candidate.endTime > other.startTime) || null;
 }
 
 
 export function copyOneOffTasksToNextWeek(tasks = [], sourceStart, sourceEnd) {
-  const sourceTasks = tasks.filter(task => task.date >= sourceStart && task.date <= sourceEnd);
+  const sourceTasks = tasks.filter(task => !isTaskClosed(task) && task.date >= sourceStart && task.date <= sourceEnd);
   const oneOffTasks = sourceTasks.filter(task => (task.recurrence?.frequency || task.recurring || 'none') === 'none');
   const workingTasks = [...tasks];
   const copies = [];
@@ -814,7 +829,7 @@ export function dueTaskReminders(state, now = new Date()) {
   const nowMin = now.getHours() * 60 + now.getMinutes();
   const done = new Set(state.settings.remindedTasks || []);
   return (state.tasks || []).filter(task => {
-    if (task.done || task.reviewId || task.date !== today || !/^\d{2}:\d{2}$/.test(task.startTime || '')) return false;
+    if (task.done || isTaskClosed(task) || task.reviewId || task.date !== today || !/^\d{2}:\d{2}$/.test(task.startTime || '')) return false;
     const [h, m] = task.startTime.split(':').map(Number);
     const start = h * 60 + m;
     return nowMin >= start - lead && nowMin < start && !done.has(taskReminderKey(task));
