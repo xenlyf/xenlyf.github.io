@@ -1,7 +1,8 @@
 import { loadState, saveState, clearState } from './db.js';
 import {
-  defaultState, normaliseState, createId, todayKey, addDays, formatDate, formatDuration,
-  currentTimerMs, reviewInterval, dueReviews, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams, escapeHTML as e,
+  defaultState, normaliseState, createId, todayKey, addDays, formatDate, formatDuration, sortAcademicStages, chapterLectureCountMode,
+  currentTimerMs, dueReviews, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams,
+  createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews, normalizeReviewQuality, nextTaskDate, taskTimeConflict, suggestNextTimeSlot, copyOneOffTasksToNextWeek, reorderAcademicStages, escapeHTML as e,
 } from './data.js';
 import {
   openModal, closeModal, toast, field, selectOptions, confirmDialog, actionButton, icon,
@@ -10,6 +11,9 @@ import { renderShell, renderPage } from './views.js';
 
 let state;
 let page = 'today';
+let menuOpen = false;
+let desktopSidebarOpen = true;
+const mobileSidebarLayout = () => window.matchMedia('(max-width: 800px)').matches;
 let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 let weekOffset = 0;
 let timerInterval = null;
@@ -67,12 +71,89 @@ function render() {
   updateTimerDisplay();
 }
 
+function setMenuOpen(open) {
+  menuOpen = Boolean(open);
+  const mobile = mobileSidebarLayout();
+  const sidebar = $('#sidebar');
+  const scrim = $('.sidebar-scrim');
+  if (mobile) {
+    sidebar?.classList.toggle('open', menuOpen);
+    scrim?.classList.toggle('visible', menuOpen);
+    scrim?.setAttribute('aria-hidden', String(!menuOpen));
+    if (scrim) scrim.tabIndex = menuOpen ? 0 : -1;
+    document.body.classList.toggle('menu-open', menuOpen);
+    document.body.classList.remove('sidebar-collapsed');
+  } else {
+    desktopSidebarOpen = menuOpen;
+    document.body.classList.toggle('sidebar-collapsed', !desktopSidebarOpen);
+    document.body.classList.remove('menu-open');
+    sidebar?.classList.remove('open');
+    scrim?.classList.remove('visible');
+    scrim?.setAttribute('aria-hidden', 'true');
+    if (scrim) scrim.tabIndex = -1;
+  }
+  const visible = mobile ? menuOpen : desktopSidebarOpen;
+  $$('[data-action="toggle-menu"]').forEach(button => {
+    button.setAttribute('aria-expanded', String(visible));
+    button.setAttribute('aria-label', visible ? 'Hide sidebar' : 'Show sidebar');
+    button.setAttribute('title', visible ? 'Hide sidebar' : 'Show sidebar');
+  });
+  const closeButton = $('.sidebar-close');
+  closeButton?.setAttribute('aria-label', 'Hide sidebar');
+  closeButton?.setAttribute('title', 'Hide sidebar');
+}
+
+function toggleSidebar() {
+  const visible = mobileSidebarLayout() ? menuOpen : desktopSidebarOpen;
+  setMenuOpen(!visible);
+}
+
 async function navigate(to) {
   page = to;
   state.ui.activePage = to;
-  $('#sidebar')?.classList.remove('open');
+  if (mobileSidebarLayout()) setMenuOpen(false);
   await persist();
 }
+
+
+let viewportSyncFrame = 0;
+function syncViewportLayout() {
+  if (viewportSyncFrame) cancelAnimationFrame(viewportSyncFrame);
+  viewportSyncFrame = requestAnimationFrame(() => {
+    viewportSyncFrame = 0;
+    const viewportHeight = Math.max(1, Math.round(window.visualViewport?.height || window.innerHeight || document.documentElement.clientHeight));
+    document.documentElement.style.setProperty('--xenlyf-viewport-height', `${viewportHeight}px`);
+
+    if (mobileSidebarLayout()) {
+      document.body.classList.remove('sidebar-collapsed');
+      if (menuOpen) setMenuOpen(false);
+      else {
+        document.body.classList.remove('menu-open');
+        $('#sidebar')?.classList.remove('open');
+        const scrim = $('.sidebar-scrim');
+        scrim?.classList.remove('visible');
+        scrim?.setAttribute('aria-hidden', 'true');
+        if (scrim) scrim.tabIndex = -1;
+      }
+    } else {
+      document.body.classList.remove('menu-open');
+      setMenuOpen(desktopSidebarOpen);
+    }
+
+    // Force one layout read after the viewport variables and responsive classes settle.
+    document.documentElement.getBoundingClientRect();
+  });
+}
+function scheduleViewportSync() {
+  syncViewportLayout();
+  window.setTimeout(syncViewportLayout, 120);
+}
+window.addEventListener('resize', syncViewportLayout, { passive: true });
+window.addEventListener('orientationchange', scheduleViewportSync, { passive: true });
+window.addEventListener('pageshow', syncViewportLayout, { passive: true });
+document.addEventListener('fullscreenchange', scheduleViewportSync);
+document.addEventListener('webkitfullscreenchange', scheduleViewportSync);
+window.visualViewport?.addEventListener('resize', syncViewportLayout, { passive: true });
 
 function showModalActions(title, intro, actions) {
   const content = `<p class="confirm-copy">${e(intro)}</p><div class="grid" style="gap:8px">${actions.map(a=>`<button class="button button-secondary" type="button" data-action="${e(a.action)}">${e(a.label)}</button>`).join('')}</div>`;
@@ -94,14 +175,95 @@ function subjectForm(existing = null) {
   });
 }
 
+function bindLectureCountMode(selectName, wrapperId, helpId) {
+  const select = $(`#field-${selectName}`);
+  const wrapper = $(`#${wrapperId}`);
+  const help = $(`#${helpId}`);
+  if (!select || !wrapper) return;
+  const descriptions = {
+    known: 'Use this when the course, teacher or book gives you a definite number of lessons. The chapter coverage percentage is calculated from this total.',
+    unknown: 'Use this when you expect a finite set of lectures but do not know the total yet. Add lecture records as you study and set the total later.',
+    flexible: 'Use this when you learn from multiple sources or a topic has no meaningful fixed lecture count. XENLYF will track recorded lectures without inventing a percentage.',
+  };
+  const update = () => {
+    const known = select.value === 'known';
+    wrapper.hidden = !known;
+    const input = wrapper.querySelector('input[name="totalLectures"],input[name="onboardChapterLectures"]');
+    if (input) {
+      input.disabled = !known;
+      input.required = known;
+    }
+    if (help) help.textContent = descriptions[select.value] || descriptions.unknown;
+  };
+  select.addEventListener('change', update);
+  update();
+}
+
 function chapterForm(subjectId, existing = null) {
   const sub=subject(subjectId || existing?.subjectId);
   if(!sub) return toast('Choose a subject first.','error');
+  const stages=sortAcademicStages(state.academicStages||[]);
+  const stageOptions=[{value:'unassigned',label:'Not assigned'},...stages.map(stage=>({value:stage.id,label:stage.name}))];
+  const countMode=existing ? chapterLectureCountMode(existing) : 'unknown';
+  const totalValue=countMode==='known' ? existing?.totalLectures : (existing?.lastKnownTotal ?? '');
   openModal({
     title:existing?'Edit chapter':'Add chapter', subtitle:`Inside ${sub.name}`,
-    content:`${field('Chapter name','name',existing?.name||'','text',{required:true,placeholder:'e.g. Trigonometry'})}${field('Total lecture count','totalLectures',existing?.totalLectures??0,'number',{required:true,min:0,step:1,hint:'The total is independent of the lecture records you have added.'})}${field('Important notes','notes',existing?.notes||'','textarea')}`,
-    onSubmit:async fd=>{const name=val(fd,'name');if(!name)throw new Error('Add a chapter name.');const total=num(fd,'totalLectures');const recorded=state.lectures.filter(l=>l.chapterId===existing?.id).length;if(existing&&total<recorded)throw new Error(`This chapter already contains ${recorded} lecture records. Total count cannot be lower.`);if(existing)Object.assign(existing,{name,totalLectures:total,notes:val(fd,'notes')});else state.chapters.push({id:createId('ch'),subjectId:sub.id,name,totalLectures:total,notes:val(fd,'notes'),createdAt:new Date().toISOString()});await persist();toast(existing?'Chapter updated.':'Chapter added.');},
+    content:`${field('Chapter name','name',existing?.name||'','text',{required:true,placeholder:'e.g. Trigonometry'})}${field('Academic stage','academicStage',existing?.academicStage||'unassigned','select',{options:stageOptions,hint:stages.length?'Choose one of your own stages. Stage describes where the concept belongs in your learning path, independently of its exam mappings.':'You have not created any academic stages yet. Leave this unassigned for now or create your own stage below.'})}<div class="field-inline-action"><button type="button" class="text-button" data-action="manage-academic-stages">${icon('layers',13)} Manage / create stages</button></div>${field('Lecture-count approach','lectureCountMode',countMode,'select',{options:[{value:'known',label:'Known total'},{value:'unknown',label:'Unknown for now'},{value:'flexible',label:'Flexible / no fixed total'}]})}<div id="chapter-total-config">${field('Total planned lectures','totalLectures',totalValue??'','number',{min:1,step:1,placeholder:'e.g. 12'})}</div><p class="field-hint" id="chapter-count-mode-help"></p>${field('Important notes','notes',existing?.notes||'','textarea')}`,
+    onSubmit:async fd=>{
+      const name=val(fd,'name');if(!name)throw new Error('Add a chapter name.');
+      const lectureCountMode=val(fd,'lectureCountMode')||'unknown';
+      if(!['known','unknown','flexible'].includes(lectureCountMode))throw new Error('Choose a valid lecture-count approach.');
+      const academicStage=val(fd,'academicStage')||'unassigned';
+      if(academicStage!=='unassigned'&&!state.academicStages.some(stage=>stage.id===academicStage))throw new Error('Choose a stage that still exists.');
+      const recorded=state.lectures.filter(l=>l.chapterId===existing?.id).length;
+      let totalLectures=null;
+      let lastKnownTotal=existing?.lastKnownTotal??null;
+      if(lectureCountMode==='known'){
+        totalLectures=num(fd,'totalLectures',0);
+        if(!Number.isInteger(totalLectures)||totalLectures<1)throw new Error('Enter a positive whole-number lecture total, or choose Unknown for now / Flexible.');
+        if(existing&&totalLectures<recorded)throw new Error(`This chapter already contains ${recorded} lecture records. The known total cannot be lower.`);
+        lastKnownTotal=totalLectures;
+      } else if(existing&&chapterLectureCountMode(existing)==='known') {
+        lastKnownTotal=existing.totalLectures;
+      }
+      const values={name,academicStage,lectureCountMode,totalLectures,lastKnownTotal,notes:val(fd,'notes')};
+      if(existing)Object.assign(existing,values);
+      else state.chapters.push({id:createId('ch'),subjectId:sub.id,...values,createdAt:new Date().toISOString()});
+      await persist();toast(existing?'Chapter updated.':'Chapter added.');
+    },
   });
+  bindLectureCountMode('lectureCountMode','chapter-total-config','chapter-count-mode-help');
+}
+
+function manageAcademicStages() {
+  const stages=sortAcademicStages(state.academicStages||[]);
+  const rows=stages.length?stages.map((stage,index)=>`<div class="academic-stage-row" data-stage-row="${e(stage.id)}"><div class="academic-stage-main"><strong>${e(stage.name)}</strong><small>${state.chapters.filter(ch=>ch.academicStage===stage.id).length} chapter(s) assigned</small></div><div class="academic-stage-actions"><button type="button" class="icon-button academic-stage-move academic-stage-move-up" data-stage-reorder="up" data-stage-id="${e(stage.id)}" aria-label="Move ${e(stage.name)} up" title="Move up" ${index===0?'disabled':''}>${icon('chevron',13)}</button><button type="button" class="icon-button academic-stage-move academic-stage-move-down" data-stage-reorder="down" data-stage-id="${e(stage.id)}" aria-label="Move ${e(stage.name)} down" title="Move down" ${index===stages.length-1?'disabled':''}>${icon('chevron',13)}</button><button type="button" class="icon-button" data-action="edit-academic-stage:${e(stage.id)}" aria-label="Rename ${e(stage.name)}" title="Rename stage">${icon('edit',13)}</button><button type="button" class="icon-button" data-action="delete-academic-stage:${e(stage.id)}" aria-label="Delete ${e(stage.name)}" title="Delete stage">${icon('trash',13)}</button></div></div>`).join(''):'<div class="empty-state"><h3>No academic stages yet</h3><p>Create names that match your own learning journey. You can organise by school class, foundation level, course, term, or any sequence that makes sense to you.</p></div>';
+  openModal({title:'Manage academic stages',subtitle:'Create your own learning progression. Use the arrows to change the order shown in chapter forms and the syllabus matrix.',wide:true,content:`<div class="reflection-box"><h3>Stages are yours to define</h3><p>There are no required presets. Add as many stages as you need, in the order you want. A chapter can be assigned to one stage. Exam membership remains a separate mapping.</p></div><div class="academic-stage-list">${rows}</div><button type="button" class="button button-primary" data-action="new-academic-stage">${icon('plus',14)} Add academic stage</button>`});
+  // Bind reorder controls directly to the freshly rendered modal. This avoids
+  // relying on the generic page action dispatcher for this small modal workflow.
+  $('#overlay')?.querySelectorAll('[data-stage-reorder]').forEach(button=>{
+    button.addEventListener('click',async event=>{
+      event.preventDefault();
+      event.stopPropagation();
+      button.disabled=true;
+      try {
+        const result=reorderAcademicStages(state.academicStages,button.dataset.stageId,button.dataset.stageReorder);
+        if(!result.moved){toast('This stage is already at that end of the list.','info');button.disabled=false;return;}
+        state.academicStages=result.stages;
+        await persist({rerender:false});
+        manageAcademicStages();
+        toast(`“${state.academicStages.find(stage=>stage.id===button.dataset.stageId)?.name||'Stage'}” moved ${button.dataset.stageReorder==='up'?'up':'down'}.`);
+      } catch(error) {
+        button.disabled=false;
+        toast(error.message||'Could not reorder this stage.','error');
+      }
+    });
+  });
+}
+
+function academicStageForm(existing=null) {
+  const record=existing||{};
+  openModal({title:existing?'Rename academic stage':'Create academic stage',subtitle:'Use a name that describes a meaningful step in your learning path.',content:`${field('Stage name','name',record.name||'','text',{required:true,placeholder:'e.g. Foundation, Class 9, Semester 1, Advanced'})}<p class="field-hint">You can use school classes, foundation levels, courses, terms or any structure that fits your preparation.</p>`,onSubmit:async fd=>{const name=val(fd,'name').slice(0,80);if(!name)throw new Error('Enter a stage name.');if(state.academicStages.some(stage=>stage.id!==record.id&&stage.name.toLocaleLowerCase()===name.toLocaleLowerCase()))throw new Error('A stage with that name already exists.');if(existing)existing.name=name;else state.academicStages.push({id:createId('stage'),name,order:state.academicStages.length,createdAt:new Date().toISOString()});await persist({rerender:false});toast(existing?'Academic stage renamed.':'Academic stage created.');closeModal();manageAcademicStages();return false;}});
 }
 
 function lectureForm(chapterId, existing = null) {
@@ -121,26 +283,44 @@ function lectureActions(id) {
   ]);
 }
 
+function qualityOptions() {
+  return [{value:'again',label:'Again · could not retrieve it'}, {value:'hard',label:'Hard · correct, but difficult or uncertain'}, {value:'good',label:'Good · correct with some effort'}, {value:'easy',label:'Easy · fluent and complete'}];
+}
+
+function titleQuality(q){return ({again:'Again',hard:'Hard',good:'Good',easy:'Easy',difficult:'Again',partial:'Hard',strong:'Good'})[q]||'Hard';}
+
+function completeReviewRecord(review, {quality, remembered='', forgotten='', notes='', date=todayKey(), attempts=1}) {
+  const normalized = normalizeReviewQuality(quality);
+  review.completedAt = date;
+  review.quality = normalized;
+  review.notes = notes;
+  const recall = { id:createId('rec'), lectureId:review.lectureId, date, quality:normalized, attempts, remembered, forgotten, nextNote:notes, createdAt:new Date().toISOString(), sourceReviewId:review.id };
+  state.recalls.push(recall);
+  const next = scheduleAfterReview(state, review, normalized, date);
+  rebalanceAdaptiveReviews(state, date);
+  return next;
+}
+
 function recallForm(lectureId) {
   const l=lecture(lectureId); if(!l)return toast('Lecture not found.','error');
-  openModal({title:'Record active recall',subtitle:`Retrieve first, then compare with your notes · ${l.title}`,content:`${dateInput()}${field('Recall quality','quality','partial','select',{options:[{value:'difficult',label:'Difficult · forgotten or misunderstood'},{value:'partial',label:'Partial · some concepts retrieved'},{value:'strong',label:'Strong · most concepts retrieved'}]})}${field('Attempts / sessions','attempts',1,'number',{min:1,step:1})}${field('Concepts remembered','remembered','','textarea',{placeholder:'What did you retrieve without looking?'})}${field('Concepts forgotten or misunderstood','forgotten','','textarea',{placeholder:'What needs attention?'})}${field('Next review note','nextNote','','textarea',{placeholder:'What should you test next time?'})}<p class="field-hint">A suggested review is scheduled from the quality you select: difficult 1 day, partial 3 days, strong 7 days. This is a simple rule, not AI.</p>`,onSubmit:async fd=>{const date=val(fd,'date')||todayKey();const quality=val(fd,'quality');const attempts=num(fd,'attempts',1);const record={id:createId('rec'),lectureId:l.id,date,quality,attempts,remembered:val(fd,'remembered'),forgotten:val(fd,'forgotten'),nextNote:val(fd,'nextNote'),createdAt:new Date().toISOString()};state.recalls.push(record);const next=addDays(new Date(`${date}T12:00:00`),reviewInterval(quality));state.reviews.push({id:createId('rev'),lectureId:l.id,dueDate:todayKey(next),reason:`${titleQuality(quality)} recall · ${attempts} attempt${attempts===1?'':'s'}`,completedAt:null,sourceRecallId:record.id});await persist();toast(`Recall saved. Next review: ${formatDate(todayKey(next))}.`);}});
-}
-function titleQuality(q){return ({difficult:'Difficult',partial:'Partial',strong:'Strong'})[q]||'Partial';}
-
-function practiceForm({lectureId='',subjectId='',category='homework'}={}) {
-  const selectedLecture=lecture(lectureId);const selectedChapter=selectedLecture?chapter(selectedLecture.chapterId):null;
-  const content=`${field('Category','category',category,'select',{options:[{value:'homework',label:'Homework questions'},{value:'extra',label:'Extra / reference-book questions'}]})}${subjectsSelect(selectedChapter?.subjectId||subjectId)}${field('Chapter (optional)','chapterId',selectedChapter?.id||'','select',{options:selectOptions(state.chapters.map(c=>({id:c.id,name:`${subject(c.subjectId)?.name||'Subject'} · ${c.name}`})))})}${lecturesSelect(lectureId)}${dateInput()}<div class="form-grid">${field('Questions attempted','attempted',1,'number',{min:0,step:1,required:true})}${field('Questions solved','solved',0,'number',{min:0,step:1,required:true})}</div><div class="form-grid">${field('Question set / assignment','setName',category==='homework'?'Homework set':'Reference book','text',{placeholder:'Optional label'})}${field('Questions remaining in set','remaining','','number',{min:0,step:1,hint:'Snapshot after this session; latest value per set is shown.'})}</div><div class="form-grid">${field('Time spent (minutes)','minutes',0,'number',{min:0,step:1})}${field('Important questions','important',0,'number',{min:0,step:1,hint:'Optional count'})}</div>${field('Notes / difficulties','notes','','textarea')}${field('Needs another attempt','needsRetry',false,'checkbox')}`;
-  openModal({title:'Record question practice',subtitle:'Attempted, solved, and time spent remain separate.',content,onSubmit:async fd=>{const attempted=num(fd,'attempted');const solved=num(fd,'solved');if(solved>attempted)throw new Error('Solved questions cannot exceed attempted questions.');const sid=val(fd,'subjectId')||selectedChapter?.subjectId||chapter(val(fd,'chapterId'))?.subjectId||'';const lid=val(fd,'lectureId')||lectureId;const linkedLecture=lecture(lid);const linkedChapter=linkedLecture?chapter(linkedLecture.chapterId):null;if(val(fd,'chapterId')&&linkedLecture&&linkedLecture.chapterId!==val(fd,'chapterId'))throw new Error('Selected lecture does not belong to the selected chapter.');if(sid&&linkedChapter&&linkedChapter.subjectId!==sid)throw new Error('Selected lecture does not belong to the selected subject.');const practice={id:createId('prac'),category:val(fd,'category'),setName:val(fd,'setName'),remaining:val(fd,'remaining'),subjectId:sid,chapterId:val(fd,'chapterId'),lectureId:lid,date:val(fd,'date')||todayKey(),attempted,solved,minutes:num(fd,'minutes'),important:num(fd,'important'),needsRetry:checked(fd,'needsRetry'),notes:val(fd,'notes'),createdAt:new Date().toISOString()};state.practices.push(practice);await persist();toast('Practice record saved.');}});
+  openModal({title:'Record active recall',subtitle:`Retrieve first, then compare with your notes · ${l.title}`,content:`${dateInput()}${field('Recall quality','quality','good','select',{options:qualityOptions()})}${field('Attempts / sessions','attempts',1,'number',{min:1,step:1})}${field('Concepts remembered','remembered','','textarea',{placeholder:'What did you retrieve without looking?'})}${field('Concepts forgotten or misunderstood','forgotten','','textarea',{placeholder:'What needs attention?'})}${field('Next review note','nextNote','','textarea',{placeholder:'What should you test next time?'})}<p class="field-hint">New learning is checked the same day and the next day. After that, retrieval quality adjusts the interval. Later reviews are scheduled no later than the nearest exam for this subject.</p>`,onSubmit:async fd=>{
+    const date=val(fd,'date')||todayKey();const quality=val(fd,'quality');const attempts=num(fd,'attempts',1);
+    let pending=state.reviews.filter(r=>r.lectureId===l.id&&!r.completedAt&&r.dueDate<=date).sort((a,b)=>String(b.learningDate||'').localeCompare(String(a.learningDate||'')))[0];
+    if(!pending){createInitialReviewSequence(state,l,date);pending=state.reviews.find(r=>r.lectureId===l.id&&!r.completedAt&&r.phase==='same-day'&&r.dueDate===date);}
+    if(pending) completeReviewRecord(pending,{quality,remembered:val(fd,'remembered'),forgotten:val(fd,'forgotten'),notes:val(fd,'nextNote'),date,attempts});
+    else state.recalls.push({id:createId('rec'),lectureId:l.id,date,quality:normalizeReviewQuality(quality),attempts,remembered:val(fd,'remembered'),forgotten:val(fd,'forgotten'),nextNote:val(fd,'nextNote'),createdAt:new Date().toISOString()});
+    await persist();toast('Recall saved. Your next review has been scheduled from this retrieval result.');
+  }});
 }
 
 function reviewCompleteForm(id) {
   const r=state.reviews.find(x=>x.id===id);if(!r)return;const l=lecture(r.lectureId);
-  openModal({title:'Complete active review',subtitle:`${l?.title||'Lecture'} · retrieve before you reopen notes`,content:`${field('Recall quality','quality','partial','select',{options:[{value:'difficult',label:'Difficult'},{value:'partial',label:'Partial'},{value:'strong',label:'Strong'}]})}${field('Concepts retrieved','remembered','','textarea')}${field('Concepts still unclear','forgotten','','textarea')}${field('Next review note','notes','','textarea')}`,onSubmit:async fd=>{const quality=val(fd,'quality');r.completedAt=todayKey();r.quality=quality;r.notes=val(fd,'notes');const recall={id:createId('rec'),lectureId:r.lectureId,date:todayKey(),quality,attempts:1,remembered:val(fd,'remembered'),forgotten:val(fd,'forgotten'),nextNote:val(fd,'notes'),createdAt:new Date().toISOString()};state.recalls.push(recall);const next=addDays(new Date(`${todayKey()}T12:00:00`),reviewInterval(quality));state.reviews.push({id:createId('rev'),lectureId:r.lectureId,dueDate:todayKey(next),reason:`Follow-up · ${titleQuality(quality)} recall`,completedAt:null,sourceRecallId:recall.id});await persist();toast(`Review completed. Next suggested review ${formatDate(todayKey(next))}.`);}});
+  openModal({title:'Complete active review',subtitle:`${l?.title||'Lecture'} · retrieve before you reopen notes`,content:`${field('Recall quality','quality','good','select',{options:qualityOptions()})}${field('Concepts retrieved','remembered','','textarea',{placeholder:'What could you explain without looking?'})}${field('Concepts still unclear','forgotten','','textarea',{placeholder:'What needs another attempt?'})}${field('Next review note','notes','','textarea',{placeholder:'What should you test next time?'})}<p class="field-hint">Rate retrieval honestly: Again = could not retrieve; Hard = correct but difficult; Good = correct with normal effort; Easy = fluent and complete. After the same-day and next-day checks, FSRS-7 updates the memory estimate and suggests a future date at a 90% target retrievability. The queue may move older items later when a day is full, but never beyond the nearest linked exam.</p>`,onSubmit:async fd=>{const quality=val(fd,'quality');const next=completeReviewRecord(r,{quality,remembered:val(fd,'remembered'),forgotten:val(fd,'forgotten'),notes:val(fd,'notes'),date:todayKey()});await persist();toast(next?`Review saved. Next suggested review: ${formatDate(next.dueDate)}.`:'Review saved. No further review was scheduled beyond the exam date.');}});
 }
 
 function manualReviewForm() {
   if(!state.lectures.length)return toast('Add a lecture before scheduling a review.','error');
-  openModal({title:'Schedule a review',content:`${lecturesSelect()}${field('Due date','dueDate',todayKey(),'date',{required:true})}${field('Reason','reason','Planned retrieval','text')}`,onSubmit:async fd=>{state.reviews.push({id:createId('rev'),lectureId:val(fd,'lectureId'),dueDate:val(fd,'dueDate'),reason:val(fd,'reason'),completedAt:null});await persist();toast('Review scheduled.');}});
+  openModal({title:'Schedule a review',content:`${lecturesSelect()}${field('Due date','dueDate',todayKey(),'date',{required:true})}${field('Reason','reason','Planned retrieval','text')}`,onSubmit:async fd=>{const dueDate=val(fd,'dueDate');state.reviews.push({id:createId('rev'),lectureId:val(fd,'lectureId'),phase:'manual',learningDate:dueDate,targetDate:dueDate,dueDate,reason:val(fd,'reason'),intervalDays:2,completedAt:null,createdAt:new Date().toISOString()});await persist();toast('Review scheduled.');}});
 }
 
 function weeklyGoalForm(weekStart) {
@@ -149,22 +329,97 @@ function weeklyGoalForm(weekStart) {
 
 function taskForm(existing=null, dateOverride='', pillarOverride='') {
   const t=existing;
-  openModal({title:t?'Edit task':'Add a task',subtitle:'Give the action a date and a priority. Avoid planning more than the next week.',content:`${field('Task','title',t?.title||'','text',{required:true,placeholder:'The next concrete action'})}${field('Date','date',t?.date||dateOverride||todayKey(),'date',{required:true})}<div class="form-grid">${field('Priority','priority',t?.priority||'medium','select',{options:[{value:'high',label:'High'},{value:'medium',label:'Medium'},{value:'low',label:'Low'}]})}${field('Life pillar','pillar',t?.pillar||pillarOverride,'select',{options:[{value:'',label:'Not assigned'},{value:'rich',label:'Become incredibly rich'},{value:'muscular',label:'Become muscular'},{value:'intelligent',label:'Become intelligent'}]})}</div><div class="form-grid">${field('Category','category',t?.category||'','text',{placeholder:'e.g. Study, admin, training'})}${field('Repeat','recurring',t?.recurring||'none','select',{options:[{value:'none',label:'Does not repeat'},{value:'daily',label:'Daily'},{value:'weekly',label:'Weekly'}]})}</div>${field('Notes','notes',t?.notes||'','textarea')}` ,onSubmit:async fd=>{const title=val(fd,'title');if(!title)throw new Error('Add a task title.');const obj={id:t?.id||createId('task'),title,date:val(fd,'date'),priority:val(fd,'priority'),pillar:val(fd,'pillar'),category:val(fd,'category'),recurring:val(fd,'recurring'),notes:val(fd,'notes'),done:t?.done||false,createdAt:t?.createdAt||new Date().toISOString()};if(t)Object.assign(t,obj);else state.tasks.push(obj);await persist();toast(t?'Task updated.':'Task added.');}});
+  const oldFrequency=t?.recurrence?.frequency || (t?.recurring && t.recurring!=='none' ? t.recurring : 'none');
+  const rule=t?.recurrence || {frequency:oldFrequency,interval:1,weekdays:[],until:'',maxOccurrences:0,occurrenceNumber:1};
+  const weekdays=[{value:1,label:'Mon'},{value:2,label:'Tue'},{value:3,label:'Wed'},{value:4,label:'Thu'},{value:5,label:'Fri'},{value:6,label:'Sat'},{value:0,label:'Sun'}];
+  const dayChecks=`<div class="field"><span>Repeat on these days (for selected days)</span><div class="weekday-checks">${weekdays.map(day=>`<label class="checkbox-field"><input type="checkbox" name="repeatWeekdays" value="${day.value}" ${rule.weekdays?.includes(day.value)?'checked':''}><span>${day.label}</span></label>`).join('')}</div></div>`;
+  openModal({title:t?'Edit task':'Add a task',subtitle:'Give the action a date, a realistic time block, and an optional repeat rule.',wide:true,content:`${field('Task','title',t?.title||'','text',{required:true,placeholder:'e.g. Solve 20 Mechanics problems'})}${field('Date','date',t?.date||dateOverride||todayKey(),'date',{required:true})}<div class="form-grid">${field('Priority','priority',t?.priority||'medium','select',{options:[{value:'high',label:'High'},{value:'medium',label:'Medium'},{value:'low',label:'Low'}]})}${field('Life pillar','pillar',t?.pillar||pillarOverride,'select',{options:[{value:'',label:'Not assigned'},{value:'rich',label:'Wealth'},{value:'muscular',label:'Strength'},{value:'intelligent',label:'Intelligence'}]})}</div><div class="form-grid">${field('Category','category',t?.category||'','text',{placeholder:'e.g. Study, admin, training'})}${field('Start time (optional)','startTime',t?.startTime||'','time')}</div><div class="reflection-box task-timebox"><h3>Time block</h3><div class="form-grid">${field('End time','endTime',t?.endTime||'','time')}${field('Suggested block length','suggestDuration',60,'select',{options:[{value:30,label:'30 minutes'},{value:45,label:'45 minutes'},{value:60,label:'60 minutes'},{value:90,label:'90 minutes'},{value:120,label:'2 hours'},{value:150,label:'2.5 hours'},{value:180,label:'3 hours'}]})}</div><div class="header-actions" style="margin:5px 0 9px"><button type="button" class="button button-secondary button-small" data-action="suggest-task-time">${icon('clock',14)} Find next free slot</button></div><p class="field-hint">Choose a start and end time yourself, or use the suggestion to find the next free block between 07:00 and 22:00. The app checks existing tasks, rejects overlaps, and shows the duration in your weekly plan. Leave both times blank for flexible work.</p></div><section class="reflection-box task-recurrence"><h3>Repeat schedule</h3><p class="field-hint">Choose a repeat pattern. Open advanced options for intervals and stop conditions.</p>${field('Repeat','repeatFrequency',rule.frequency||'none','select',{options:[{value:'none',label:'Does not repeat'},{value:'daily',label:'Daily'},{value:'weekly',label:'Weekly'},{value:'weekdays',label:'Weekdays (Mon–Fri)'},{value:'custom',label:'Selected weekdays'},{value:'monthly',label:'Monthly'}]})}<details class="example-details advanced-repeat" ${rule.frequency==='custom'||rule.until||rule.maxOccurrences||Number(rule.interval)>1?'open':''}><summary>Advanced recurrence options</summary><div class="form-grid">${field('Repeat every N days / weeks / months','repeatInterval',rule.interval||1,'number',{min:1,max:52,step:1,hint:'Daily uses days; weekly patterns use weeks; monthly uses months.'})}${field('Maximum occurrences (0 = unlimited)','repeatMax',rule.maxOccurrences||0,'number',{min:0,max:500,step:1})}</div>${dayChecks}<div class="form-grid">${field('Stop on date (optional)','repeatUntil',rule.until||'','date') }<div class="field"><span>How the series advances</span><p class="field-hint">The next occurrence is created when you complete this one. Monthly repeats use the same day number, or the last day of shorter months.</p></div></div><p class="field-hint">Example: selected weekdays Mon/Wed/Fri, every 2 weeks, stop on 30 June, maximum 20 occurrences.</p></details></section>${field('Notes','notes',t?.notes||'','textarea')}`,onSubmit:async fd=>{
+    const title=val(fd,'title');if(!title)throw new Error('Add a task title.');
+    const date=val(fd,'date');const startTime=val(fd,'startTime');const endTime=val(fd,'endTime');
+    if(Boolean(startTime)!==Boolean(endTime))throw new Error('Set both a start and end time, or leave both blank.');
+    if(startTime&&endTime<=startTime)throw new Error('The end time must be later than the start time.');
+    if(startTime){const conflict=taskTimeConflict({date,startTime,endTime},state.tasks,t?.id||'');if(conflict)throw new Error(`This block overlaps “${conflict.title}” (${conflict.startTime}–${conflict.endTime}). Choose another time.`);}
+    const frequency=val(fd,'repeatFrequency');const weekdaysPicked=fd.getAll('repeatWeekdays').map(Number);
+    if(frequency==='custom'&&!weekdaysPicked.length)throw new Error('Choose at least one weekday for a selected-days repeat.');
+    const until=val(fd,'repeatUntil');if(until&&until<date)throw new Error('The repeat end date cannot be before the first task date.');
+    const obj={id:t?.id||createId('task'),title,date,priority:val(fd,'priority'),pillar:val(fd,'pillar'),category:val(fd,'category'),startTime,endTime,recurring:frequency,recurrence:{frequency,interval:Math.max(1,Math.min(52,num(fd,'repeatInterval',1))),weekdays:weekdaysPicked,until,maxOccurrences:Math.max(0,Math.min(500,num(fd,'repeatMax',0))),occurrenceNumber:Math.max(1,Number(rule.occurrenceNumber)||1),anchorDay:Math.max(1,Math.min(31,Number(rule.anchorDay)||Number(date.slice(8,10))||1))},notes:val(fd,'notes'),done:t?.done||false,createdAt:t?.createdAt||new Date().toISOString()};
+    if(t)Object.assign(t,obj);else state.tasks.push(obj);await persist();toast(t?'Task updated.':'Task added.');
+  }});
+}
+
+function parseDateSafe(value) {
+  const [year, month, day] = String(value || '').split('-').map(Number);
+  return year && month && day ? new Date(year, month - 1, day) : new Date();
+}
+
+function copyDisplayedWeekToNext() {
+  const anchor = addDays(new Date(), Number(weekOffset || 0) * 7);
+  const displayedMonday = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
+  displayedMonday.setDate(displayedMonday.getDate() - ((displayedMonday.getDay() + 6) % 7));
+  const sourceStart = todayKey(displayedMonday);
+  const sourceEnd = todayKey(addDays(displayedMonday, 6));
+  const nextStart = addDays(displayedMonday, 7);
+  const nextEnd = todayKey(addDays(nextStart, 6));
+  const plan = copyOneOffTasksToNextWeek(state.tasks, sourceStart, sourceEnd);
+  if (!plan.sourceCount) return toast('There are no tasks in this week to copy.', 'error');
+  if (!plan.copies.length && !plan.duplicates && !plan.recurringSkipped) return toast('There are no one-off tasks in this week to copy.', 'error');
+  if (!plan.copies.length) return toast('No new tasks were copied. This week contains only recurring tasks or matching tasks already exist in the next week.');
+  return confirmDialog({
+    title: 'Repeat this week next week?',
+    message: `Copy ${plan.copies.length + plan.duplicates} eligible one-off task(s) from ${formatDate(sourceStart)}–${formatDate(sourceEnd)} to ${formatDate(todayKey(nextStart))}–${formatDate(nextEnd)}. New copies start incomplete. ${plan.duplicates} matching task(s) already in the next week are skipped. ${plan.recurringSkipped} task(s) with an existing repeat rule are skipped to avoid duplicate series. Weekly outcomes are not copied; set new outcomes for the new week. Time blocks are preserved unless they conflict with an existing task, in which case the copied task becomes flexible.`,
+    confirmLabel: 'Repeat week',
+    onConfirm: async () => {
+      state.tasks.push(...plan.copies);
+      await persist();
+      toast(`${plan.copies.length} task(s) copied to next week${plan.duplicates ? ` · ${plan.duplicates} duplicate(s) skipped` : ''}${plan.flexible ? ` · ${plan.flexible} made flexible due to conflicts` : ''}.`);
+    },
+  });
 }
 
 async function toggleTask(id) {
   const t=state.tasks.find(x=>x.id===id);if(!t)return;t.done=!t.done;
-  if(t.done&&t.recurring&&t.recurring!=='none'){
-    let next=addDays(new Date(`${t.date}T12:00:00`),t.recurring==='daily'?1:7);if(todayKey(next)<=todayKey())next=addDays(new Date(`${todayKey()}T12:00:00`),t.recurring==='daily'?1:7);
-    const nextKey=todayKey(next);const exists=state.tasks.some(x=>x.title===t.title&&x.date===nextKey&&x.recurring===t.recurring&&x.pillar===t.pillar);
-    if(!exists)state.tasks.push({...t,id:createId('task'),date:nextKey,done:false,createdAt:new Date().toISOString()});
+  if(t.done){
+    const nextDate=nextTaskDate(t, todayKey());
+    if(nextDate){
+      const nextTask={...t,id:createId('task'),date:nextDate,done:false,createdAt:new Date().toISOString(),recurrence:{...t.recurrence,occurrenceNumber:(Number(t.recurrence?.occurrenceNumber)||1)+1}};
+      const duplicate=state.tasks.some(other=>other.title===t.title&&other.date===nextDate&&other.startTime===t.startTime&&other.pillar===t.pillar&&!other.done);
+      if(!duplicate){const clash=taskTimeConflict(nextTask,state.tasks);if(clash){nextTask.startTime='';nextTask.endTime='';nextTask.notes=[nextTask.notes,`Time block cleared because this occurrence overlapped “${clash.title}”. Set a new time before starting.`].filter(Boolean).join('\n');toast(`Next repeat was created without a time block because it overlaps “${clash.title}”.`,'error');}state.tasks.push(nextTask);}
+    }
   }
   await persist();toast(t.done?'Task completed.':'Task reopened.');
 }
 
+function chapterExamMappingForm(chapterId, examId) {
+  const ch = chapter(chapterId);
+  const ex = state.exams.find(item => item.id === examId);
+  if (!ch || !ex) return toast('The selected chapter or exam no longer exists.', 'error');
+  if (!examSubjectIds(ex).includes(ch.subjectId)) return toast('This exam does not include the chapter’s subject.', 'error');
+  const existing = state.chapterExamMappings.find(item => item.chapterId === ch.id && item.examId === ex.id);
+  const subjectName = subject(ch.subjectId)?.name || 'Subject';
+  const coverage = Number(existing?.coverage ?? 0);
+  openModal({
+    title: existing ? 'Update exam-specific chapter progress' : 'Map chapter to examination',
+    subtitle: `${subjectName} · ${ch.name} · ${ex.name}`,
+    content: `<div class="reflection-box" style="margin-bottom:13px"><h3>One chapter, one learning record</h3><p>This connection records how much of this chapter’s required scope you have prepared for this examination. It does not change the chapter’s lecture completion or progress for any other exam.</p></div>${field('Preparation coverage for this exam (%)','coverage',coverage,'number',{required:true,min:0,max:100,step:1,hint:'0% = not started · 1–99% = in progress · 100% = this chapter’s exam-specific scope covered.'})}${field('What remains / exam-specific notes','notes',existing?.notes||'','textarea',{placeholder:'e.g. Complete this exam’s past questions; revise exceptions and diagrams.'})}${existing?`<div class="mapping-unlink-row"><span class="field-hint">Remove this chapter from this examination without deleting the chapter itself.</span><button type="button" class="button button-danger button-small" data-action="unlink-chapter-exam:${ch.id}:${ex.id}">Unlink from exam</button></div>`:''}`,
+    submitLabel: existing ? 'Save progress' : 'Add chapter to exam',
+    onSubmit: async fd => {
+      const raw = val(fd, 'coverage');
+      const nextCoverage = Number(raw);
+      if (raw === '' || !Number.isFinite(nextCoverage) || nextCoverage < 0 || nextCoverage > 100) {
+        throw new Error('Enter a chapter-specific preparation percentage from 0 to 100.');
+      }
+      const notes = val(fd, 'notes');
+      if (existing) Object.assign(existing, { coverage: nextCoverage, notes, updatedAt: new Date().toISOString() });
+      else state.chapterExamMappings.push({ id: createId('cem'), chapterId: ch.id, examId: ex.id, coverage: nextCoverage, notes, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+      await persist();
+      toast(existing ? 'Exam-specific chapter progress updated.' : 'Chapter linked to examination.');
+    },
+  });
+}
+
 function examForm(existing=null) {
   const selected = existing ? examSubjectIds(existing) : [];
-  openModal({title:existing?'Edit exam':'Add exam',subtitle:'Create one examination and attach every subject it covers.',wide:true,content:`${field('Exam name','name',existing?.name||'','text',{required:true,placeholder:'e.g. Semester 1 Examination'})}${subjectCheckboxes(selected,existing?.subjectCoverage||{})}${field('Exam date','date',existing?.date||todayKey(),'date',{required:true})}${field('Syllabus / milestones','notes',existing?.notes||'','textarea')}`,onSubmit:async fd=>{
+  openModal({title:existing?'Edit exam':'Add exam',subtitle:'Create one exam record and select the learning areas you want to track within it.',wide:true,content:`${field('Exam name','name',existing?.name||'','text',{required:true,placeholder:'e.g. Semester 1 Examination'})}${subjectCheckboxes(selected,existing?.subjectCoverage||{})}${field('Exam date','date',existing?.date||todayKey(),'date',{required:true})}${field('Syllabus / milestones','notes',existing?.notes||'','textarea')}`,onSubmit:async fd=>{
     const name=val(fd,'name');
     if(!name)throw new Error('Add an exam name.');
     const subjectIds=[...new Set(fd.getAll('subjectIds').map(value=>String(value)).filter(Boolean))];
@@ -175,6 +430,13 @@ function examForm(existing=null) {
     for(const id of subjectIds){const raw=val(fd,`coverage_${id}`);if(raw===''){subjectCoverage[id]=null;continue;}const coverage=Number(raw);if(!Number.isFinite(coverage)||coverage<0||coverage>100)throw new Error(`Syllabus coverage for ${subject(id)?.name||'a subject'} must be between 0 and 100.`);subjectCoverage[id]=coverage;}
     const obj={id:existing?.id||createId('exam'),name,subjectIds,subjectId:subjectIds[0],subjectCoverage,date:val(fd,'date'),notes:val(fd,'notes')};
     if(existing)Object.assign(existing,obj);else state.exams.push(obj);
+    // Remove chapter links only when their exam no longer includes that chapter's subject.
+    state.chapterExamMappings = state.chapterExamMappings.filter(mapping => {
+      if (mapping.examId !== obj.id) return true;
+      const linkedChapter = chapter(mapping.chapterId);
+      return Boolean(linkedChapter && subjectIds.includes(linkedChapter.subjectId));
+    });
+    rebalanceAdaptiveReviews(state);
     await persist();toast(existing?'Exam updated.':'Exam added.');
   }});
 }
@@ -248,21 +510,21 @@ function visionForm(existing=null) {
 }
 
 function observationForm() {
-  openModal({title:'Record a data drop',subtitle:'A specific instance is more useful than a broad label about yourself.',content:`${dateInput()}${field('What happened?','what','','textarea',{required:true,placeholder:'Describe the event or behaviour factually.'})}${field('Context / situation','context','','textarea')}${field('Trigger','trigger','','textarea',{placeholder:'What happened immediately before?'})}${field('Effect on work or wellbeing','effect','','textarea')}${field('Pattern noticed','pattern','','textarea',{placeholder:'Record a possibility, not a permanent verdict.'})}`,onSubmit:async fd=>{const what=val(fd,'what');if(!what)throw new Error('Describe the observation.');state.observations.push({id:createId('obs'),date:val(fd,'date'),what,context:val(fd,'context'),trigger:val(fd,'trigger'),effect:val(fd,'effect'),pattern:val(fd,'pattern'),createdAt:new Date().toISOString()});await persist();toast('Observation saved.');}});
+  openModal({title:'Record a data drop',subtitle:'Capture an observation from any part of life. One factual sentence is enough; add details only when useful.',wide:true,content:`${dateInput()}${field('Area (optional)','category','other','select',{options:[{value:'other',label:'General / other'},{value:'work-study',label:'Work or study'},{value:'routine',label:'Routine / habits'},{value:'mood',label:'Mood / energy'},{value:'relationships',label:'Relationships / social'},{value:'health',label:'Health / physical state'},{value:'money',label:'Money / practical matters'},{value:'environment',label:'Environment / interruptions'}]})}${field('What did I notice?','what','','textarea',{required:true,placeholder:'Describe what happened without deciding what it means yet.'})}${field('Context / situation','context','','textarea',{placeholder:'What was happening around that moment?'})}${field('Possible trigger','trigger','','textarea',{placeholder:'What happened immediately before, if anything?'})}${field('My response','response','','textarea',{placeholder:'What did I do, say, think or avoid next?'})}${field('Effect / outcome','effect','','textarea',{placeholder:'What happened afterwards? What was affected?'})}${field('Possible pattern (optional)','pattern','','textarea',{placeholder:'A tentative pattern to keep observing. It is not a conclusion yet.'})}<details class="example-details" open><summary>Examples of general data drops</summary><div class="example-body"><strong>Action</strong><p>“I intended to do something, but I did not follow through.”</p><strong>Feeling</strong><p>“I noticed a change in my mood. I am not sure what contributed to it yet.”</p><strong>Decision</strong><p>“I delayed a decision and chose another activity instead.”</p><strong>Interaction</strong><p>“A conversation affected my mood after it ended.”</p><p>These are deliberately broad starting points. Add the specific facts you remember, but do not force an explanation or fill every field.</p></div></details>`,onSubmit:async fd=>{const what=val(fd,'what');if(!what)throw new Error('Describe what you noticed.');state.observations.push({id:createId('obs'),date:val(fd,'date'),category:val(fd,'category')||'other',what,context:val(fd,'context'),trigger:val(fd,'trigger'),response:val(fd,'response'),effect:val(fd,'effect'),pattern:val(fd,'pattern'),createdAt:new Date().toISOString()});await persist();toast('Data drop saved.');}});
 }
 
 function problemForm(existing=null) {
   const p=existing||{};
-  const content=`${field('Problem / case title','title',p.title||'','text',{required:true})}<div class="form-grid">${field('Nature of problem','nature',p.nature||'Behavioural','select',{options:['Behavioural','Emotional','Academic','Financial','Relationship','Health / routine','External constraint','Other'].map(v=>({value:v,label:v}))})}${field('Emotional impact (%)','impact',p.impact??'','number',{min:0,max:100,step:1})}</div>${field('Control','control',p.control||'Within my control','select',{options:[{value:'Within my control',label:'Within my control'},{value:'Partly within my control',label:'Partly within my control'},{value:'External constraint',label:'Mostly external'}]})}
-    <div class="reflection-box" style="margin-bottom:13px"><h3>Observe the pattern</h3>${field('What am I doing wrong?','wrongBehavior',p.wrongBehavior||'','textarea')}${field('What triggers it?','trigger',p.trigger||'','textarea')}${field('Is this a daily or repeated pattern?','dailyPattern',p.dailyPattern||'','textarea')}${field('What is the need / root?','root',p.root||'','textarea')}${field('Similarities with past experiences','similarities',p.similarities||'','textarea')}</div>
-    <div class="reflection-box" style="margin-bottom:13px"><h3>Compute the consequences</h3>${field('What should change to avoid the trigger?','avoidTrigger',p.avoidTrigger||'','textarea')}${field('What will I do when the behaviour starts?','whenStarts',p.whenStarts||'','textarea')}${field('How does this damage the long term?','longTermCost',p.longTermCost||'','textarea')}</div>
+  const content=`<details class="example-details" open><summary>Worked example 1: I keep quitting work after starting</summary><div class="example-body"><strong>What is happening?</strong><p>I make a plan, begin with good intentions, then stop after a short period and avoid returning to the task. This has happened several times, not just once.</p><strong>Trigger / need</strong><p>The task may feel too large, unclear, uncomfortable or unrewarding at the start. Stopping may provide immediate relief. These are hypotheses to test, not facts to assume.</p><strong>Pattern and long-term cost</strong><p>For the next week, record when I stop, what happened just before it, how long I worked, and whether I returned. If the pattern continues, unfinished work accumulates and confidence in the plan may fall.</p><strong>Preventive change</strong><p>Define a clear first action before the work block. Reduce the starting commitment to a realistic 10–15 minute entry task, with the full task broken into smaller steps.</p><strong>Contingency</strong><p>If I notice myself preparing to quit, pause for two minutes, name the obstacle, then choose one: make the next step smaller, ask for help, take a planned break, or reschedule deliberately. If I stop anyway, set a specific restart time instead of declaring the day lost.</p><strong>How to evaluate it</strong><p>Track how often I start, how often I return after an interruption, and whether the smaller entry step helps. Adjust the system from evidence rather than demanding more intensity.</p></div></details><details class="example-details"><summary>Worked example 2: I feel unhappy / dissatisfied</summary><div class="example-body"><strong>Start with the observation, not an explanation</strong><p>“I have been feeling dissatisfied on many days lately.” That describes a state; it does not yet explain why it is happening.</p><strong>Investigate the pattern</strong><p>Note when the feeling appears, what happened that day, which parts of life were involved, what I expected, what was missing, and whether the feeling changes with rest, activity, company or progress.</p><strong>Separate control from influence</strong><p>List what I can change directly, what I can influence over time, and what is currently outside my control. Avoid assuming one achievement, amount of money or relationship change will automatically solve every part of the problem.</p><strong>Choose one practical experiment</strong><p>For the next seven days, schedule one meaningful activity, one small action toward an important goal, and one restorative or social activity. Record whether any of these change the pattern. Keep the experiment modest and review the evidence.</p><strong>When to seek support</strong><p>If low mood or loss of interest is persistent, worsening, or interfering with daily life, consider speaking with someone you trust or a qualified mental-health professional. A journal is not a substitute for support.</p></div></details><details class="example-details"><summary>Worked example 3: I keep delaying an important action</summary><div class="example-body"><strong>Observation</strong><p>I repeatedly postpone a task even though I say it matters. I spend time organising around it, but do not take the first meaningful step.</p><strong>Questions to test</strong><p>Is the next step unclear? Am I worried about the result? Is the task too large? Is there a genuine competing priority? Am I missing information or energy?</p><strong>System repair</strong><p>Write the smallest visible next action, decide when and where it will happen, remove one avoidable obstacle, and use a short start period. If the task is no longer important, consciously remove it rather than carrying it as guilt.</p></div></details>${field('Problem / case title','title',p.title||'','text',{required:true})}<div class="form-grid">${field('Nature of problem','nature',p.nature||'Behavioural','select',{options:['Behavioural','Emotional','Academic','Financial','Relationship','Health / routine','External constraint','Other'].map(v=>({value:v,label:v}))})}${field('Emotional impact (%)','impact',p.impact??'','number',{min:0,max:100,step:1})}</div>${field('Control','control',p.control||'Within my control','select',{options:[{value:'Within my control',label:'Within my control'},{value:'Partly within my control',label:'Partly within my control'},{value:'External constraint',label:'Mostly external'}]})}
+    <div class="reflection-box" style="margin-bottom:13px"><h3>Observe the pattern</h3>${field('What behaviour or situation needs attention?','wrongBehavior',p.wrongBehavior||'','textarea',{placeholder:'Describe the action, reaction or situation without judging yourself.'})}${field('What triggers it?','trigger',p.trigger||'','textarea')}${field('Is this a daily or repeated pattern?','dailyPattern',p.dailyPattern||'','textarea')}${field('What is the need / root?','root',p.root||'','textarea')}${field('Similarities with past experiences','similarities',p.similarities||'','textarea')}</div>
+    <div class="reflection-box" style="margin-bottom:13px"><h3>Consider the consequences</h3>${field('What should change to avoid the trigger?','avoidTrigger',p.avoidTrigger||'','textarea')}${field('What will I do when the behaviour starts?','whenStarts',p.whenStarts||'','textarea')}${field('What could this affect over time?','longTermCost',p.longTermCost||'','textarea',{placeholder:'Consider time, trust, health, relationships, opportunities or confidence—only what is relevant.'})}</div>
     <div class="reflection-box"><h3>Repair the system</h3>${field('What should I do instead?','alternative',p.alternative||'','textarea')}${field('How will that benefit me?','benefit',p.benefit||'','textarea')}${field('What can I control or change?','whatControl',p.whatControl||'','textarea')}${field('Emotional coping strategy','strategy',p.strategy||'','textarea')}${field('Next specific action / contingency','nextStep',p.nextStep||'','textarea',{placeholder:'What can be changed tomorrow?'})}<div class="form-grid">${field('Does the solution work long-term?','solutionLongTerm',p.solutionLongTerm||'needs-review','select',{options:[{value:'yes',label:'Yes'},{value:'no',label:'No'},{value:'needs-review',label:'Needs review'}]})}${field('Can I apply it tomorrow?','solutionTomorrow',p.solutionTomorrow||'needs-review','select',{options:[{value:'yes',label:'Yes'},{value:'no',label:'No'},{value:'needs-review',label:'Needs review'}]})}</div>${field('Does it offer long-term satisfaction?','solutionSatisfaction',p.solutionSatisfaction||'needs-review','select',{options:[{value:'yes',label:'Yes'},{value:'no',label:'No'},{value:'needs-review',label:'Needs review'}]})}</div>`;
-  openModal({title:existing?'Edit investigation':'Investigate a problem',subtitle:'Follow the source template: observe → compute → realise → capitalise.',content,wide:true,onSubmit:async fd=>{const title=val(fd,'title');if(!title)throw new Error('Name the problem.');const obj={id:p.id||createId('problem'),title,nature:val(fd,'nature'),impact:val(fd,'impact'),control:val(fd,'control'),wrongBehavior:val(fd,'wrongBehavior'),trigger:val(fd,'trigger'),dailyPattern:val(fd,'dailyPattern'),root:val(fd,'root'),similarities:val(fd,'similarities'),avoidTrigger:val(fd,'avoidTrigger'),whenStarts:val(fd,'whenStarts'),longTermCost:val(fd,'longTermCost'),alternative:val(fd,'alternative'),benefit:val(fd,'benefit'),whatControl:val(fd,'whatControl'),strategy:val(fd,'strategy'),nextStep:val(fd,'nextStep'),solutionLongTerm:val(fd,'solutionLongTerm'),solutionTomorrow:val(fd,'solutionTomorrow'),solutionSatisfaction:val(fd,'solutionSatisfaction'),createdAt:p.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString()};if(existing)Object.assign(existing,obj);else state.problems.push(obj);await persist();toast(existing?'Investigation updated.':'Investigation saved.');}});
+  openModal({title:existing?'Edit investigation':'Investigate a problem',subtitle:'Investigate a repeated behaviour or difficult situation. Use only the fields that help explain this case; separate evidence from assumptions.',content,wide:true,onSubmit:async fd=>{const title=val(fd,'title');if(!title)throw new Error('Name the problem.');const obj={id:p.id||createId('problem'),title,nature:val(fd,'nature'),impact:val(fd,'impact'),control:val(fd,'control'),wrongBehavior:val(fd,'wrongBehavior'),trigger:val(fd,'trigger'),dailyPattern:val(fd,'dailyPattern'),root:val(fd,'root'),similarities:val(fd,'similarities'),avoidTrigger:val(fd,'avoidTrigger'),whenStarts:val(fd,'whenStarts'),longTermCost:val(fd,'longTermCost'),alternative:val(fd,'alternative'),benefit:val(fd,'benefit'),whatControl:val(fd,'whatControl'),strategy:val(fd,'strategy'),nextStep:val(fd,'nextStep'),solutionLongTerm:val(fd,'solutionLongTerm'),solutionTomorrow:val(fd,'solutionTomorrow'),solutionSatisfaction:val(fd,'solutionSatisfaction'),createdAt:p.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString()};if(existing)Object.assign(existing,obj);else state.problems.push(obj);await persist();toast(existing?'Investigation updated.':'Investigation saved.');}});
 }
 
 function goalForm(pillarId, existing=null) {
   const g=existing||{};
-  openModal({title:existing?'Edit long-term goal':'Add a long-term goal',subtitle:'Choose a measurable outcome and define milestones you can act on.',content:`${field('Goal','title',g.title||'','text',{required:true})}${field('Description / why it matters','description',g.description||'','textarea')}${field('Pillar','pillar',g.pillar||pillarId,'select',{options:[{value:'rich',label:'Become incredibly rich'},{value:'muscular',label:'Become muscular'},{value:'intelligent',label:'Become intelligent'}]})}${field('Target date','targetDate',g.targetDate||'','date')}<div class="form-grid">${field('Current value','currentValue',g.currentValue??'','number',{min:0,step:'any'})}${field('Target value','targetValue',g.targetValue??'','number',{min:0,step:'any'})}</div>${field('Unit','unit',g.unit||'','text',{placeholder:'e.g. ₹, kg, books, hours'})}${field('Milestones (one per line)','milestones',Array.isArray(g.milestones)?g.milestones.map(m=>m.text).join('\n'):'','textarea',{placeholder:'First checkpoint\nSecond checkpoint'})}`,onSubmit:async fd=>{const title=val(fd,'title');if(!title)throw new Error('Add a goal title.');const lines=val(fd,'milestones').split('\n').map(x=>x.trim()).filter(Boolean);const old=Array.isArray(g.milestones)?g.milestones:[];const milestones=lines.map(text=>({text,done:old.find(x=>x.text===text)?.done||false}));const obj={id:g.id||createId('goal'),title,description:val(fd,'description'),pillar:val(fd,'pillar'),targetDate:val(fd,'targetDate'),currentValue:val(fd,'currentValue'),targetValue:val(fd,'targetValue'),unit:val(fd,'unit'),milestones,createdAt:g.createdAt||new Date().toISOString()};if(existing)Object.assign(existing,obj);else state.goals.push(obj);await persist();toast(existing?'Goal updated.':'Goal created.');}});
+  openModal({title:existing?'Edit long-term goal':'Add a long-term goal',subtitle:'Choose a measurable outcome and define milestones you can act on.',content:`<details class="example-details"><summary>Example: measurable long-term goal</summary><div class="example-body"><strong>Goal</strong><p>Publish three useful portfolio projects by 30 June.</p><strong>Why it matters</strong><p>Build proof of skill that can support better work opportunities.</p><strong>Measurement</strong><p>Current value: 0 · Target: 3 · Unit: projects.</p><strong>Milestones</strong><p>Choose a customer problem; build the first version; test with five people; publish the case study.</p></div></details>${field('Goal','title',g.title||'','text',{required:true})}${field('Description / why it matters','description',g.description||'','textarea')}${field('Pillar','pillar',g.pillar||pillarId,'select',{options:[{value:'rich',label:'Wealth'},{value:'muscular',label:'Strength'},{value:'intelligent',label:'Intelligence'}]})}${field('Target date','targetDate',g.targetDate||'','date')}<div class="form-grid">${field('Current value','currentValue',g.currentValue??'','number',{min:0,step:'any'})}${field('Target value','targetValue',g.targetValue??'','number',{min:0,step:'any'})}</div>${field('Unit','unit',g.unit||'','text',{placeholder:'e.g. ₹, kg, books, hours'})}${field('Milestones (one per line)','milestones',Array.isArray(g.milestones)?g.milestones.map(m=>m.text).join('\n'):'','textarea',{placeholder:'First checkpoint\nSecond checkpoint'})}`,onSubmit:async fd=>{const title=val(fd,'title');if(!title)throw new Error('Add a goal title.');const lines=val(fd,'milestones').split('\n').map(x=>x.trim()).filter(Boolean);const old=Array.isArray(g.milestones)?g.milestones:[];const milestones=lines.map(text=>({text,done:old.find(x=>x.text===text)?.done||false}));const obj={id:g.id||createId('goal'),title,description:val(fd,'description'),pillar:val(fd,'pillar'),targetDate:val(fd,'targetDate'),currentValue:val(fd,'currentValue'),targetValue:val(fd,'targetValue'),unit:val(fd,'unit'),milestones,createdAt:g.createdAt||new Date().toISOString()};if(existing)Object.assign(existing,obj);else state.goals.push(obj);await persist();toast(existing?'Goal updated.':'Goal created.');}});
 }
 
 function profileForm() {
@@ -300,7 +562,7 @@ async function handleImport(file) {
   if(!file)return;
   try {
     const parsed=JSON.parse(await file.text());const imported=normaliseState(parsed);
-    confirmDialog({title:'Replace local workspace?',message:'Import replaces all current XENLYF records and settings in this browser. Export the current workspace first if you need to keep it.',confirmLabel:'Replace data',destructive:true,onConfirm:async()=>{state=imported;page=state.ui.activePage||'today';await persist();toast('Backup restored successfully.');}});
+    confirmDialog({title:'Replace local workspace?',message:'Import replaces all current XENLYF records and settings in this browser. Export the current workspace first if you need to keep it.',confirmLabel:'Replace data',destructive:true,onConfirm:async()=>{state=imported;page='today';state.ui.activePage='today';await persist();toast('Backup restored successfully.');}});
   } catch(error) { toast(`Import rejected: ${error.message}`,'error'); }
   $('#import-file').value='';
 }
@@ -311,22 +573,36 @@ function toggleMilestone(goalId,index) {
 
 async function handleAction(action) {
   if(!action)return;
-  if(action==='toggle-menu') { $('#sidebar')?.classList.toggle('open'); return; }
+  if(action==='toggle-menu') { toggleSidebar(); return; }
+  if(action==='close-menu') { setMenuOpen(false); return; }
+  if(action==='start-onboarding') { state.ui.onboardingDismissed=false;state.ui.onboardingStarted=true;await persist({rerender:false});return renderOnboardingStep(state.ui.onboardingStep||0); }
+  if(action==='onboarding-back') { const step=Math.max(0,(Number(state.ui.onboardingStep)||0)-1);state.ui.onboardingStep=step;await persist({rerender:false});return renderOnboardingStep(step); }
+  if(action==='onboarding-skip-step') { const step=Math.min(ONBOARDING_STEPS.length-1,(Number(state.ui.onboardingStep)||0)+1);state.ui.onboardingStep=step;await persist({rerender:false});return renderOnboardingStep(step); }
+  if(action==='onboarding-skip') { state.ui.onboardingDismissed=true;state.ui.onboardingStarted=false;state.ui.onboardingStep=0;await persist({rerender:false});closeModal();toast('Setup skipped. You can start the guided setup again from Guide & help.');return; }
   if(action==='new-subject') return subjectForm();
   if(action.startsWith('edit-subject:')) return subjectForm(subject(action.split(':')[1]));
-  if(action.startsWith('delete-subject:')) {const id=action.split(':')[1];const item=subject(id);if(!item)return;return confirmDialog({title:'Delete subject and its learning records?',message:`This removes ${item.name}, its chapters and lectures, subject-specific test results, and its link to any multi-subject exams. Exams with other subjects will remain. Export a backup first if you need to keep these records.`,confirmLabel:'Delete subject',destructive:true,onConfirm:async()=>{const chapterIds=state.chapters.filter(x=>x.subjectId===id).map(x=>x.id);const lectureIds=state.lectures.filter(x=>chapterIds.includes(x.chapterId)).map(x=>x.id);state.subjects=state.subjects.filter(x=>x.id!==id);state.chapters=state.chapters.filter(x=>!chapterIds.includes(x.id));state.lectures=state.lectures.filter(x=>!lectureIds.includes(x.id));state.recalls=state.recalls.filter(x=>!lectureIds.includes(x.lectureId));state.reviews=state.reviews.filter(x=>!lectureIds.includes(x.lectureId));state.practices=state.practices.filter(x=>x.subjectId!==id&&!lectureIds.includes(x.lectureId));const examRecords=detachSubjectFromExams(id,state.exams,state.testResults);state.exams=examRecords.exams;state.testResults=examRecords.testResults;await persist();toast('Subject deleted. Multi-subject exams with other subjects were kept.');}});}
-  if(action.startsWith('delete-chapter:')) {const id=action.split(':')[1];const item=chapter(id);if(!item)return;return confirmDialog({title:'Delete chapter?',message:`This removes ${item.name}, its lectures, and all associated recall, review, and question-practice records.`,confirmLabel:'Delete chapter',destructive:true,onConfirm:async()=>{const lectureIds=state.lectures.filter(x=>x.chapterId===id).map(x=>x.id);state.chapters=state.chapters.filter(x=>x.id!==id);state.lectures=state.lectures.filter(x=>x.chapterId!==id);state.recalls=state.recalls.filter(x=>!lectureIds.includes(x.lectureId));state.reviews=state.reviews.filter(x=>!lectureIds.includes(x.lectureId));state.practices=state.practices.filter(x=>x.chapterId!==id&&!lectureIds.includes(x.lectureId));await persist();toast('Chapter deleted.');}});}
+  if(action.startsWith('delete-subject:')) {const id=action.split(':')[1];const item=subject(id);if(!item)return;return confirmDialog({title:'Delete subject and its learning records?',message:`This removes ${item.name}, its chapters and lectures, subject-specific test results, and its link to any multi-subject exams. Exams with other subjects will remain. Export a backup first if you need to keep these records.`,confirmLabel:'Delete subject',destructive:true,onConfirm:async()=>{const chapterIds=state.chapters.filter(x=>x.subjectId===id).map(x=>x.id);const lectureIds=state.lectures.filter(x=>chapterIds.includes(x.chapterId)).map(x=>x.id);state.subjects=state.subjects.filter(x=>x.id!==id);state.chapters=state.chapters.filter(x=>!chapterIds.includes(x.id));state.chapterExamMappings=state.chapterExamMappings.filter(x=>!chapterIds.includes(x.chapterId));state.lectures=state.lectures.filter(x=>!lectureIds.includes(x.id));state.recalls=state.recalls.filter(x=>!lectureIds.includes(x.lectureId));state.reviews=state.reviews.filter(x=>!lectureIds.includes(x.lectureId));state.practices=state.practices.filter(x=>x.subjectId!==id&&!lectureIds.includes(x.lectureId));const examRecords=detachSubjectFromExams(id,state.exams,state.testResults);state.exams=examRecords.exams;state.testResults=examRecords.testResults;await persist();toast('Subject deleted. Multi-subject exams with other subjects were kept.');}});}
+  if(action.startsWith('delete-chapter:')) {const id=action.split(':')[1];const item=chapter(id);if(!item)return;return confirmDialog({title:'Delete chapter?',message:`This removes ${item.name}, its lectures, and all associated recall, review, and question-practice records.`,confirmLabel:'Delete chapter',destructive:true,onConfirm:async()=>{const lectureIds=state.lectures.filter(x=>x.chapterId===id).map(x=>x.id);state.chapters=state.chapters.filter(x=>x.id!==id);state.chapterExamMappings=state.chapterExamMappings.filter(x=>x.chapterId!==id);state.lectures=state.lectures.filter(x=>x.chapterId!==id);state.recalls=state.recalls.filter(x=>!lectureIds.includes(x.lectureId));state.reviews=state.reviews.filter(x=>!lectureIds.includes(x.lectureId));state.practices=state.practices.filter(x=>x.chapterId!==id&&!lectureIds.includes(x.lectureId));await persist();toast('Chapter deleted.');}});}
   if(action.startsWith('delete-lecture:')) {const id=action.split(':')[1];const item=lecture(id);if(!item)return;return confirmDialog({title:'Delete lecture?',message:`This removes ${item.title} and its recall, review, and question-practice history.`,confirmLabel:'Delete lecture',destructive:true,onConfirm:async()=>{state.lectures=state.lectures.filter(x=>x.id!==id);state.recalls=state.recalls.filter(x=>x.lectureId!==id);state.reviews=state.reviews.filter(x=>x.lectureId!==id);state.practices=state.practices.filter(x=>x.lectureId!==id);await persist();toast('Lecture deleted.');}});}
   if(action.startsWith('new-chapter:')) return chapterForm(action.split(':')[1]);
   if(action.startsWith('edit-chapter:')) {const ch=chapter(action.split(':')[1]);return chapterForm(ch?.subjectId,ch);}
+  if(action==='manage-academic-stages') return manageAcademicStages();
+  if(action==='new-academic-stage') return academicStageForm();
+  if(action.startsWith('edit-academic-stage:')) return academicStageForm(state.academicStages.find(stage=>stage.id===action.split(':')[1]));
+  if(action.startsWith('delete-academic-stage:')) {
+    const id=action.split(':')[1];const stage=state.academicStages.find(item=>item.id===id);if(!stage)return;
+    const assigned=state.chapters.filter(ch=>ch.academicStage===id).length;
+    return confirmDialog({title:'Delete academic stage?',message:`Delete “${stage.name}”? ${assigned} chapter(s) use this stage. Their learning records will remain, and those chapters will become Stage not set.`,confirmLabel:'Delete stage',destructive:true,onConfirm:async()=>{state.chapters.forEach(ch=>{if(ch.academicStage===id)ch.academicStage='unassigned';});state.academicStages=state.academicStages.filter(item=>item.id!==id);if(state.ui?.matrixFilters?.stage===id)state.ui.matrixFilters.stage='all';state.academicStages.forEach((item,index)=>item.order=index);await persist();toast('Stage deleted. Assigned chapters were left unassigned.');}});
+  }
   if(action.startsWith('new-lecture:')) return lectureForm(action.split(':')[1]);
   if(action.startsWith('edit-lecture:')) return lectureForm(lecture(action.split(':')[1])?.chapterId,lecture(action.split(':')[1]));
   if(action.startsWith('lecture-menu:')) return lectureActions(action.split(':')[1]);
   if(action.startsWith('lecture-history:')) return lectureHistory(action.split(':')[1]);
-  if(action.startsWith('toggle-lecture:')) {const l=lecture(action.split(':')[1]);if(l){l.status=l.status==='completed'?'planned':'completed';l.completedAt=l.status==='completed'?todayKey():null;await persist();toast(l.status==='completed'?'Lecture marked complete.':'Lecture reopened.');}return;}
+  if(action.startsWith('toggle-lecture:')) {const l=lecture(action.split(':')[1]);if(l){l.status=l.status==='completed'?'planned':'completed';l.completedAt=l.status==='completed'?todayKey():null;if(l.status==='completed'){const created=createInitialReviewSequence(state,l,l.completedAt);if(created.length)toast(`Lecture marked complete. ${created.length} initial review${created.length===1?'':'s'} scheduled.`);}await persist();if(l.status!=='completed')toast('Lecture reopened. Existing review history was kept.');}return;}
   if(action.startsWith('new-recall:')) return recallForm(action.split(':')[1]);
   if(action.startsWith('new-practice-lecture:')) return practiceForm({lectureId:action.split(':')[1]});
   if(action==='new-practice') return practiceForm();
+  if(action==='suggest-task-time') {const date=$('#field-date')?.value;const duration=Number($('#field-suggestDuration')?.value)||60;const slot=suggestNextTimeSlot(date,state.tasks,duration);if(!slot)return toast('No free slot of that length remains between 07:00 and 22:00. Try another day or a shorter block.','error');$('#field-startTime').value=slot.startTime;$('#field-endTime').value=slot.endTime;toast(`Suggested ${slot.startTime}–${slot.endTime}. You can still adjust it.`);return;}
   if(action==='new-task') return taskForm();
   if(action.startsWith('new-task-date:')) return taskForm(null,action.split(':')[1]);
   if(action.startsWith('new-pillar-task:')) return taskForm(null,'',action.split(':')[1]);
@@ -334,6 +610,8 @@ async function handleAction(action) {
   if(action.startsWith('delete-task:')) {const id=action.split(':')[1];const task=state.tasks.find(x=>x.id===id);return confirmDialog({title:'Delete task?',message:`Remove “${task?.title||'this task'}” from your planner?`,confirmLabel:'Delete task',destructive:true,onConfirm:async()=>{state.tasks=state.tasks.filter(x=>x.id!==id);await persist();}});}
   if(action==='week-prev'){weekOffset--;render();return;}
   if(action==='week-next'){weekOffset++;render();return;}
+  if(action==='copy-week-to-next') return copyDisplayedWeekToNext();
+  if(action==='matrix-more'){state.ui.matrixFilters.limit=Math.min(300,(Number(state.ui.matrixFilters.limit)||30)+30);await persist();return;}
   if(action.startsWith('new-weekly-goal:'))return weeklyGoalForm(action.split(':')[1]);
   if(action.startsWith('toggle-weekly-goal:')){const g=state.weeklyGoals.find(x=>x.id===action.split(':')[1]);if(g){g.done=!g.done;await persist();}return;}
   if(action.startsWith('delete-weekly-goal:')){const id=action.split(':')[1];return confirmDialog({title:'Delete weekly outcome?',message:'Remove this outcome from the selected week?',confirmLabel:'Delete outcome',destructive:true,onConfirm:async()=>{state.weeklyGoals=state.weeklyGoals.filter(x=>x.id!==id);await persist();}});}
@@ -342,11 +620,13 @@ async function handleAction(action) {
   if(action.startsWith('focus-lecture:')) {await navigate('learning');return lectureActions(action.split(':')[1]);}
   if(action.startsWith('complete-review:')) return reviewCompleteForm(action.split(':')[1]);
   if(action==='new-review') return manualReviewForm();
+  if(action.startsWith('map-chapter-exam:')) {const [,chapterId,examId]=action.split(':');return chapterExamMappingForm(chapterId,examId);}
+  if(action.startsWith('unlink-chapter-exam:')) {const [,chapterId,examId]=action.split(':');const ch=chapter(chapterId);const ex=state.exams.find(item=>item.id===examId);if(!ch||!ex)return;return confirmDialog({title:'Unlink chapter from exam?',message:`Remove ${ch.name} from ${ex.name}? The canonical chapter, lectures, recalls and other exam links will remain unchanged.`,confirmLabel:'Unlink chapter',destructive:true,onConfirm:async()=>{state.chapterExamMappings=state.chapterExamMappings.filter(item=>!(item.chapterId===chapterId&&item.examId===examId));await persist();toast('Chapter unlinked from this exam.');}});}
   if(action==='new-exam') return examForm();
   if(action.startsWith('edit-exam:')) return examForm(state.exams.find(x=>x.id===action.split(':')[1]));
   if(action.startsWith('new-test:')) return testResultForm(action.split(':')[1]);
   if(action.startsWith('view-tests:')) {const id=action.split(':')[1];const ex=state.exams.find(x=>x.id===id);const list=state.testResults.filter(x=>x.examId===id).sort((a,b)=>b.date.localeCompare(a.date));return openModal({title:`Test history · ${ex?.name||'Exam'}`,wide:true,content:list.map(t=>`<div class="reflection-item"><strong>${e(t.name)} · ${t.percentage}% (${t.score}/${t.maxMarks})</strong><small class="field-hint">${e(subject(t.subjectId)?.name||'Subject not assigned')} · ${formatDate(t.date)}</small><p>${e(t.notes||'')}</p>${t.improvements?`<p>Improve: ${e(t.improvements)}</p>`:''}</div>`).join('')||'<p>No test results yet.</p>'});}
-  if(action.startsWith('delete-exam:')) {const id=action.split(':')[1];const ex=state.exams.find(x=>x.id===id);return confirmDialog({title:'Delete exam?',message:`This removes ${ex?.name||'the exam'} and its practice test records.`,confirmLabel:'Delete exam',destructive:true,onConfirm:async()=>{state.exams=state.exams.filter(x=>x.id!==id);state.testResults=state.testResults.filter(x=>x.examId!==id);await persist();}});}
+  if(action.startsWith('delete-exam:')) {const id=action.split(':')[1];const ex=state.exams.find(x=>x.id===id);return confirmDialog({title:'Delete exam?',message:`This removes ${ex?.name||'the exam'} and its practice test records.`,confirmLabel:'Delete exam',destructive:true,onConfirm:async()=>{state.exams=state.exams.filter(x=>x.id!==id);state.testResults=state.testResults.filter(x=>x.examId!==id);state.chapterExamMappings=state.chapterExamMappings.filter(x=>x.examId!==id);await persist();}});}
   if(action==='new-session') return sessionForm();
   if(action==='timer-start') return startTimer();
   if(action==='timer-pause') return pauseTimer();
@@ -364,7 +644,7 @@ async function handleAction(action) {
   if(action.startsWith('edit-goal:')) return goalForm('',state.goals.find(x=>x.id===action.split(':')[1]));
   if(action.startsWith('toggle-milestone:')) return;
   if(action==='edit-profile') return profileForm();
-  if(action==='open-guide') {state.ui.onboardingDismissed=true;await persist({rerender:false});closeModal();return navigate('guide');}
+  if(action==='open-guide') {closeModal();return navigate('guide');}
   if(action==='mark-principle') {const today=todayKey();const exists=state.principleLogs.some(x=>x.date===today);if(!exists)state.principleLogs.push({id:createId('plog'),date:today,principleIndex:new Date().getDate()%7,applied:true});await persist();toast('Principle marked as applied.');return;}
   if(action.startsWith('theme:')) {state.settings.theme=action.split(':')[1];await persist();toast('Theme updated.');return;}
   if(action==='calendar-prev') {calendarMonth=new Date(calendarMonth.getFullYear(),calendarMonth.getMonth()-1,1);render();return;}
@@ -373,7 +653,7 @@ async function handleAction(action) {
   if(action==='export-json') return downloadBackup();
   if(action==='copy-backup') return copyBackup();
   if(action==='import-json') return importBackup();
-  if(action==='ui-reset') return confirmDialog({title:'Reset interface preferences?',message:'This resets the theme and layout preferences only. Your learning records, tasks, goals, and reflections remain untouched.',confirmLabel:'Reset interface',onConfirm:async()=>{state.settings={theme:'system',reminders:false,compact:false,showWeekends:true};await persist();toast('Interface preferences reset.');}});
+  if(action==='ui-reset') return confirmDialog({title:'Reset interface preferences?',message:'This resets the theme and layout preferences only. Your learning records, tasks, goals, and reflections remain untouched.',confirmLabel:'Reset interface',onConfirm:async()=>{state.settings={theme:'system',reminders:false,compact:false,showWeekends:true,reviewDailyCapacity:22};await persist();toast('Interface preferences reset.');}});
   if(action==='factory-reset') return confirmDialog({title:'Delete all XENLYF data?',message:'This permanently deletes all records stored by XENLYF in this browser, including learning records, sessions, tasks, goals, and reflections. Export a backup first if you may need it.',confirmLabel:'Delete everything',destructive:true,onConfirm:async()=>{await clearState();state=defaultState();page='today';await persist();toast('Workspace reset.');}});
   if(action.startsWith('search-subject:')) {closeModal();await navigate('learning');return;}
   if(action.startsWith('search-learning:')) {closeModal();await navigate('learning');return;}
@@ -396,6 +676,29 @@ document.addEventListener('submit', async event => {
 
 document.addEventListener('change', async event => {
   const target=event.target;
+  if(target.matches('[data-matrix-filter]')) {
+    const key = target.dataset.matrixFilter;
+    state.ui.matrixFilters ||= { mode:'exam', examId:'', subjectId:'', stage:'all', mappingStatus:'all', query:'', compareExamIds:[], limit:30 };
+    state.ui.matrixFilters[key] = target.value;
+    state.ui.matrixFilters.limit = 30;
+    if(key === 'mode' && target.value === 'compare' && !state.ui.matrixFilters.compareExamIds.length) {
+      state.ui.matrixFilters.compareExamIds = state.exams.slice(0,2).map(item => item.id);
+    }
+    await persist();
+    return;
+  }
+  if(target.matches('[data-matrix-compare]')) {
+    state.ui.matrixFilters ||= { mode:'exam', examId:'', subjectId:'', stage:'all', mappingStatus:'all', query:'', compareExamIds:[], limit:30 };
+    const selected = new Set(state.ui.matrixFilters.compareExamIds || []);
+    if(target.checked) {
+      if(selected.size >= 3) { target.checked = false; return toast('Compare up to three examinations at a time.', 'error'); }
+      selected.add(target.value);
+    } else selected.delete(target.value);
+    state.ui.matrixFilters.compareExamIds = [...selected];
+    state.ui.matrixFilters.limit = 30;
+    await persist();
+    return;
+  }
   if(target.matches('[data-setting]')){
     const key=target.dataset.setting;const next=target.type==='checkbox'?target.checked:target.value;
     if(key==='reminders'&&next&&'Notification' in window&&Notification.permission==='default'){
@@ -409,15 +712,148 @@ document.addEventListener('change', async event => {
   if(target.id==='timer-chapter'){state.timer.chapterId=target.value;const selectedChapter=chapter(target.value);if(selectedChapter){state.timer.subjectId=selectedChapter.subjectId;const selectedLecture=lecture(state.timer.lectureId);if(selectedLecture&&selectedLecture.chapterId!==target.value)state.timer.lectureId='';}await persist();return;}
   if(target.id==='timer-lecture'){state.timer.lectureId=target.value;const selectedLecture=lecture(target.value);if(selectedLecture){state.timer.chapterId=selectedLecture.chapterId;state.timer.subjectId=chapter(selectedLecture.chapterId)?.subjectId||state.timer.subjectId;}await persist();return;}
   if(target.id==='timer-activity'){state.timer.activity=target.value;await persist({rerender:false});return;}
+  if(target.id==='review-capacity'){state.settings.reviewDailyCapacity=Math.max(5,Math.min(60,Number(target.value)||22));rebalanceAdaptiveReviews(state);await persist();toast('Review queue capacity updated.');return;}
   if(target.id==='import-file'&&target.files?.[0])return handleImport(target.files[0]);
   if(target.matches('[data-action^="toggle-milestone:"]')){const [gid,index]=target.dataset.action.split(':').slice(1);const g=state.goals.find(x=>x.id===gid);if(g?.milestones?.[Number(index)]){g.milestones[Number(index)].done=target.checked;await persist();}return;}
 });
 
 document.addEventListener('keydown', event => {
+  if(event.key==='Escape'&&menuOpen){setMenuOpen(false);return;}
   if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();$('#global-search')?.focus();}
   if(event.key==='Enter'&&event.target.id==='global-search'){event.preventDefault();searchWorkspace(event.target.value);}
 });
 
+
+const ONBOARDING_STEPS = [
+  { title: 'Welcome to XENLYF', subtitle: 'A short setup, one decision at a time.' },
+  { title: 'Your profile', subtitle: 'Personalise this workspace. These fields are optional.' },
+  { title: 'Your subjects', subtitle: 'Create the top level of your learning structure.' },
+  { title: 'Your academic stages', subtitle: 'Organise your learning path using names you choose.' },
+  { title: 'Your first chapter', subtitle: 'Create one starting point. You can add the rest later.' },
+  { title: 'Your workspace is ready', subtitle: 'You have the structure. Build it gradually as you study.' },
+];
+
+function onboardingProgress(step) {
+  const pct = Math.round(((step + 1) / ONBOARDING_STEPS.length) * 100);
+  return `<div class="onboarding-progress" aria-label="Setup step ${step + 1} of ${ONBOARDING_STEPS.length}"><div class="onboarding-progress-meta"><strong>Step ${step + 1} of ${ONBOARDING_STEPS.length}</strong><span>${pct}%</span></div><div class="progress-track"><span class="progress-fill" style="width:${pct}%"></span></div><div class="onboarding-step-labels">${ONBOARDING_STEPS.map((item, index) => `<span class="${index === step ? 'current' : index < step ? 'complete' : ''}">${['Welcome','Profile','Subjects','Stages','Chapter','Finish'][index]}</span>`).join('')}</div></div>`;
+}
+
+function onboardingFooter(step, { optional = false } = {}) {
+  return `<div class="onboarding-navrow">${step > 0 ? `<button class="button button-quiet button-small" type="button" data-action="onboarding-back">${icon('arrow',13)} Back</button>` : '<span></span>'}<span class="field-hint">Your completed steps are saved. This step saves when you continue.</span></div>${optional ? `<button class="text-button onboarding-skip-step" type="button" data-action="onboarding-skip-step">Skip this step</button>` : ''}<div class="onboarding-exit-row"><button class="text-button" type="button" data-action="onboarding-skip">Skip setup and go to Today</button></div>`;
+}
+
+function renderOnboardingStep(step = Number(state.ui.onboardingStep) || 0) {
+  const current = Math.max(0, Math.min(ONBOARDING_STEPS.length - 1, Number(step) || 0));
+  state.ui.onboardingStarted = true;
+  state.ui.onboardingStep = current;
+  const steps = ONBOARDING_STEPS;
+  let body = '';
+  let optional = false;
+
+  if (current === 0) {
+    body = `<div class="onboarding-welcome"><div class="onboarding-welcome-mark">${icon('compass',28)}</div><div class="eyebrow">A workspace built around your real work</div><h3>Set up the essentials. Add detail when you need it.</h3><p>XENLYF connects learning, planning, reviews and reflection. This guided setup asks for one thing at a time. You can leave optional steps blank, close the setup and return later, or skip it entirely.</p><div class="onboarding-callout"><strong>What you will set up</strong><span>Your profile · Subjects · Academic stages · One starting chapter</span></div></div>`;
+  }
+
+  if (current === 1) {
+    body = `<div class="onboarding-section-intro"><div class="onboarding-step-number">01</div><div><h3>Make the workspace yours</h3><p>Your name appears in the interface. Your focus is a reminder of what currently matters. Both can be changed later in Settings.</p></div></div>${field('Name (optional)','onboardName',state.profile.name||'','text',{placeholder:'What should XENLYF call this workspace?'})}${field('Current focus (optional)','onboardFocus',state.profile.focus||'','text',{placeholder:'e.g. Build strong academic foundations'})}${field('Starting theme','onboardTheme',state.settings.theme||'system','select',{options:[{value:'system',label:'System default'},{value:'light',label:'Light'},{value:'dark',label:'Dark'},{value:'dracula',label:'Dracula'},{value:'catppuccin',label:'Catppuccin'},{value:'amoled',label:'AMOLED'}]})}`;
+  }
+
+  if (current === 2) {
+    const starterSubjects = state.subjects.length ? state.subjects.map(item => item.name).join('\n') : 'Physics\nChemistry\nMathematics\nBiology\nEnglish';
+    body = `<div class="onboarding-section-intro"><div class="onboarding-step-number">02</div><div><h3>What do you want to learn?</h3><p>Subjects contain chapters, and chapters contain lectures. Keep one master subject for each discipline; connect chapters to different exams later in the Cross-Exam Syllabus Matrix.</p></div></div>${field('Subjects — one per line','onboardSubjects',starterSubjects,'textarea',{rows:6,placeholder:'Mathematics\nPhysics\nChemistry\nBiology\nEnglish'})}<div class="onboarding-callout"><strong>Suggested starting list</strong><span>The PCMB + English list is prefilled as an editable example. Replace it with your own subjects. Existing subjects are kept; new names are added without duplicating them.</span></div>`;
+  }
+
+  if (current === 3) {
+    optional = true;
+    const stages = sortAcademicStages(state.academicStages || []).map(item => item.name).join('\n');
+    body = `<div class="onboarding-section-intro"><div class="onboarding-step-number">03</div><div><h3>Choose how to organise your learning path</h3><p>Academic stages are yours to define. They might represent foundations, school levels, courses, terms or any sequence useful to you. There are no built-in stage presets.</p></div></div>${field('Your stages — one per line','onboardStages',stages,'textarea',{rows:5,placeholder:'For example:\nFoundations\nSecondary\nSenior secondary\nAdvanced'})}<div class="onboarding-callout"><strong>Completely optional</strong><span>You can leave this blank and create stages later from Learning → Cross-Exam Syllabus Matrix → Manage stages. Existing stages are kept.</span></div>`;
+  }
+
+  if (current === 4) {
+    optional = true;
+    const subjectOptions = selectOptions(state.subjects);
+    const stageOptions = [{value:'unassigned',label:'Stage not set'},...sortAcademicStages(state.academicStages || []).map(item => ({value:item.id,label:item.name}))];
+    body = state.subjects.length
+      ? `<div class="onboarding-section-intro"><div class="onboarding-step-number">04</div><div><h3>Start with one chapter</h3><p>You do not need to enter an entire syllabus now. Add one chapter you are ready to study. You do not need to invent a lecture total.</p></div></div>${field('Subject','onboardChapterSubject',state.subjects[0].id,'select',{options:subjectOptions})}${field('Chapter name (optional)','onboardChapterName','','text',{placeholder:'e.g. Arithmetic foundations'})}${field('Academic stage','onboardChapterStage','unassigned','select',{options:stageOptions})}${field('Lecture-count approach','onboardChapterCountMode','unknown','select',{options:[{value:'known',label:'Known total'},{value:'unknown',label:'Unknown for now'},{value:'flexible',label:'Flexible / no fixed total'}]})}<div id="onboard-chapter-total-config">${field('Total planned lectures','onboardChapterLectures','','number',{min:1,step:1,placeholder:'e.g. 12'})}</div><p class="field-hint" id="onboard-chapter-count-help"></p>`
+      : `<div class="onboarding-section-intro"><div class="onboarding-step-number">04</div><div><h3>Add a chapter after creating a subject</h3><p>You have not added any subjects yet. Go back one step to create subjects, or skip this optional step and add a chapter from Learning later.</p></div></div>`;
+  }
+
+  if (current === 5) {
+    body = `<div class="onboarding-finish"><div class="onboarding-finish-mark">${icon('check',26)}</div><div class="eyebrow">Setup checkpoint</div><h3>Your workspace is ready to use.</h3><p>You have added ${state.subjects.length} subject${state.subjects.length === 1 ? '' : 's'}, ${state.academicStages.length} academic stage${state.academicStages.length === 1 ? '' : 's'}, and ${state.chapters.length} chapter${state.chapters.length === 1 ? '' : 's'}. You can keep building the database as your preparation progresses.</p><div class="onboarding-next-list"><div><strong>Next · Add examinations</strong><span>Open Exam Planning from Learning and add the exams you are preparing for. Map each canonical chapter only once per exam.</span></div><div><strong>Then · Set a direction</strong><span>Add long-term goals in Command Centre, then break them into a realistic weekly plan.</span></div><div><strong>Finally · Start learning</strong><span>Record lectures, retrieve from memory, practise questions and complete due reviews.</span></div></div></div>`;
+  }
+
+  const submitLabel = current === 0 ? 'Start setup' : current === steps.length - 1 ? 'Finish setup' : 'Continue';
+  openModal({
+    title: steps[current].title,
+    subtitle: steps[current].subtitle,
+    content: `${onboardingProgress(current)}<div class="onboarding-step-body">${body}</div>${onboardingFooter(current,{optional})}`,
+    submitLabel,
+    cancelLabel: 'Close setup',
+    wide: false,
+    onSubmit: async fd => {
+      if (current === 1) {
+        state.profile.name = val(fd,'onboardName');
+        state.profile.focus = val(fd,'onboardFocus');
+        state.settings.theme = val(fd,'onboardTheme') || 'system';
+        applyTheme();
+      }
+      if (current === 2) {
+        const names = String(fd.get('onboardSubjects') || '').split(/[\n,;]/).map(item => item.trim().slice(0,80)).filter(Boolean);
+        const unique = [...new Map(names.map(name => [name.toLocaleLowerCase(), name])).values()];
+        for (const name of unique) {
+          if (!state.subjects.some(item => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+            state.subjects.push({id:createId('sub'),name,description:'',color:'green',createdAt:new Date().toISOString()});
+          }
+        }
+      }
+      if (current === 3) {
+        const names = String(fd.get('onboardStages') || '').split(/[\n,;]/).map(item => item.trim().slice(0,80)).filter(Boolean);
+        const unique = [...new Map(names.map(name => [name.toLocaleLowerCase(), name])).values()];
+        for (const name of unique) {
+          if (!state.academicStages.some(item => item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
+            state.academicStages.push({id:createId('stage'),name,order:state.academicStages.length,createdAt:new Date().toISOString()});
+          }
+        }
+      }
+      if (current === 4) {
+        const name = val(fd,'onboardChapterName');
+        if (name) {
+          const subjectId = val(fd,'onboardChapterSubject');
+          if (!state.subjects.some(item => item.id === subjectId)) throw new Error('Choose an existing subject for this chapter.');
+          const stageId = val(fd,'onboardChapterStage') || 'unassigned';
+          if (stageId !== 'unassigned' && !state.academicStages.some(item => item.id === stageId)) throw new Error('Choose an academic stage that still exists.');
+          if (state.chapters.some(item => item.subjectId === subjectId && item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) throw new Error('That chapter already exists under this subject.');
+          const lectureCountMode = val(fd,'onboardChapterCountMode') || 'unknown';
+          if (!['known','unknown','flexible'].includes(lectureCountMode)) throw new Error('Choose a valid lecture-count approach.');
+          let totalLectures = null;
+          if (lectureCountMode === 'known') {
+            totalLectures = num(fd,'onboardChapterLectures',0);
+            if (!Number.isInteger(totalLectures) || totalLectures < 1) throw new Error('Enter a positive whole-number total, or choose Unknown for now / Flexible.');
+          }
+          state.chapters.push({id:createId('ch'),subjectId,name,academicStage:stageId,lectureCountMode,totalLectures,lastKnownTotal:totalLectures,notes:'',createdAt:new Date().toISOString()});
+        }
+      }
+      if (current === steps.length - 1) {
+        state.ui.onboardingDismissed = true;
+        state.ui.onboardingStarted = false;
+        state.ui.onboardingStep = 0;
+        await persist({rerender:false});
+        closeModal();
+        await navigate('today');
+        toast('Guided setup complete. Add detail as your work progresses.');
+        return false;
+      }
+      state.ui.onboardingStarted = true;
+      state.ui.onboardingStep = current + 1;
+      await persist({rerender:false});
+      renderOnboardingStep(current + 1);
+      return false;
+    },
+  });
+  if (current === 4 && state.subjects.length) {
+    bindLectureCountMode('onboardChapterCountMode','onboard-chapter-total-config','onboard-chapter-count-help');
+  }
+}
 
 function maybeNotifyDueReviews() {
   if (!state.settings.reminders || !('Notification' in window) || Notification.permission !== 'granted') return;
@@ -433,9 +869,12 @@ function maybeNotifyDueReviews() {
 }
 
 async function init() {
-  state=await loadState();page=state.ui.activePage||'today';
+  state=await loadState();page='today';state.ui.activePage='today';rebalanceAdaptiveReviews(state);
+  if(state.timer?.running){state.timer.elapsedBeforeStart=currentTimerMs(state);state.timer.running=false;state.timer.startedAt=null;}
   document.body.innerHTML=renderShell(state,page);
+  syncViewportLayout();
   render();
+  setMenuOpen(mobileSidebarLayout() ? false : desktopSidebarOpen);
   if(state.timer?.running)startTimerLoop();
   maybeNotifyDueReviews();
   // Save any normalised state and make sure the first visit has a durable database entry.
@@ -443,12 +882,10 @@ async function init() {
   if('serviceWorker' in navigator && (location.protocol==='https:'||location.hostname==='localhost')){
     navigator.serviceWorker.register('./sw.js').catch(error=>console.warn('Service worker registration failed:',error));
   }
-  // A deliberately non-blocking first-run setup. The full Guide & help page is always available from the top bar, sidebar, and Settings.
-  if(!state.ui.onboardingDismissed && !state.subjects.length && !sessionStorage.getItem('xenlyf-welcomed')){
-    sessionStorage.setItem('xenlyf-welcomed','1');
-    openModal({title:'Set up your workspace',subtitle:'Five small steps. You can skip now and return to the guide later.',content:`${field('Name (optional)','onboardName',state.profile.name||'','text',{placeholder:'How should XENLYF address this workspace?'})}${field('Current focus (optional)','onboardFocus',state.profile.focus||'','text',{placeholder:'What are you prioritising now?'})}${field('Starting theme','onboardTheme',state.settings.theme||'system','select',{options:[{value:'system',label:'System'},{value:'light',label:'Light'},{value:'dark',label:'Dark'},{value:'dracula',label:'Dracula'},{value:'catppuccin',label:'Catppuccin'},{value:'amoled',label:'AMOLED'}]})}<div class="grid grid-2"><div class="reflection-box"><h3>1 · Profile</h3><p>Set your name, focus, and starting theme.</p></div><div class="reflection-box"><h3>2 · Structure</h3><p>Create a subject and its chapters.</p></div><div class="reflection-box"><h3>3 · Learning</h3><p>Set chapter lecture totals and add lectures.</p></div><div class="reflection-box"><h3>4 · Direction</h3><p>Set one measurable goal in the Command Centre.</p></div><div class="reflection-box"><h3>5 · Daily execution</h3><p>Plan the week, record recall, and use Today to choose your next action.</p></div></div><div class="reflection-box" style="margin-top:12px"><h3>Need help while using XENLYF?</h3><p>The full Guide & help page explains what each area does, how to use the controls, and how the daily and weekly workflows fit together.</p><button type="button" class="button button-secondary button-small" data-action="open-guide">Open Guide & help</button></div>`,submitLabel:'Start with a subject',onSubmit:async fd=>{state.profile.name=val(fd,'onboardName');state.profile.focus=val(fd,'onboardFocus');state.settings.theme=val(fd,'onboardTheme')||'system';state.ui.onboardingDismissed=true;await persist();closeModal();subjectForm();return false;}});
-    // Explicit skip control remains available even when no data has been entered.
-    const host=$('#overlay .modal-body');if(host){const skip=document.createElement('button');skip.type='button';skip.className='text-button';skip.style.marginTop='10px';skip.textContent='Skip for now';skip.addEventListener('click',async()=>{state.ui.onboardingDismissed=true;await persist();closeModal();});host.append(skip);}
+  // Step-by-step onboarding. The latest completed step is saved, so closing and
+  // reopening the app resumes the wizard without discarding completed setup.
+  if(!state.ui.onboardingDismissed && (!state.subjects.length || state.ui.onboardingStarted)) {
+    renderOnboardingStep(state.ui.onboardingStep || 0);
   }
 }
 

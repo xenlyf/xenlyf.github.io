@@ -14,6 +14,8 @@ const paths = {
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  sidebar: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
+  copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   search: '<circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4 4"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -25,6 +27,9 @@ const paths = {
   flag: '<path d="M5 22V4m0 0c5-4 9 4 14 0v11c-5 4-9-4-14 0"/>',
   bookmark: '<path d="M6 3h12v18l-6-4-6 4z"/>',
   bookOpen: '<path d="M2 4h7a3 3 0 0 1 3 3v14a3 3 0 0 0-3-3H2zM22 4h-7a3 3 0 0 0-3 3v14a3 3 0 0 1 3-3h7z"/>',
+  graduationCap: '<path d="m2 10 10-5 10 5-10 5-10-5Z"/><path d="M6 12v5c3.5 2.5 8.5 2.5 12 0v-5M22 10v6"/>',
+  circleHelp: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4.1 1.9c-1.1.9-1.7 1.3-1.7 2.6M12 17h.01"/>',
+  clipboardList: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h3"/>',
   moon: '<path d="M20.5 14A8.5 8.5 0 0 1 10 3.5 8.5 8.5 0 1 0 20.5 14Z"/>',
   circle: '<circle cx="12" cy="12" r="8"/>',
 };
@@ -48,7 +53,7 @@ export function toast(message, type = 'success') {
   }, 2800);
 }
 
-export function openModal({ title, subtitle = '', content, submitLabel = 'Save', onSubmit, wide = false, destructive = false }) {
+export function openModal({ title, subtitle = '', content, submitLabel = 'Save', cancelLabel = 'Cancel', onSubmit, wide = false, destructive = false }) {
   const host = document.getElementById('overlay');
   host.innerHTML = `
     <div class="modal-backdrop" data-close-modal>
@@ -58,7 +63,7 @@ export function openModal({ title, subtitle = '', content, submitLabel = 'Save',
           <button class="icon-button" type="button" data-close-modal aria-label="Close">${icon('close')}</button>
         </div>
         <form id="modal-form" class="modal-body">${content}
-          ${onSubmit ? `<div class="modal-actions"><button type="button" class="button button-quiet" data-close-modal>Cancel</button><button class="button ${destructive ? 'button-danger' : 'button-primary'}" type="submit">${escapeHTML(submitLabel)}</button></div>` : ''}
+          ${onSubmit ? `<div class="modal-actions"><button type="button" class="button button-quiet" data-close-modal>${escapeHTML(cancelLabel)}</button><button class="button ${destructive ? 'button-danger' : 'button-primary'}" type="submit">${escapeHTML(submitLabel)}</button></div>` : ''}
         </form>
       </section>
     </div>`;
