@@ -1,10 +1,12 @@
-const CACHE_NAME = 'xenlyf-shell-v3.4.7';
+const APP_VERSION = '3.4.8';
+const CACHE_NAME = 'xenlyf-shell-v3.4.8';
 const APP_SHELL = [
   './',
   './index.html',
-  './manifest.webmanifest',
-  './assets/css/app.css',
-  './assets/js/app.js',
+  './manifest.webmanifest?v=3.4.8',
+  './assets/js/theme-bootstrap.js?v=3.4.8',
+  './assets/css/app.css?v=3.4.8',
+  './assets/js/app.js?v=3.4.8',
   './assets/js/db.js',
   './assets/js/data.js',
   './assets/js/ui.js',
@@ -17,40 +19,79 @@ const APP_SHELL = [
   './assets/icons/icon-512.png'
 ];
 
+async function precacheCurrentShell() {
+  const cache = await caches.open(CACHE_NAME);
+  await Promise.all(APP_SHELL.map(async path => {
+    const url = new URL(path, self.registration.scope);
+    const request = new Request(url.href, { cache: 'reload' });
+    const response = await fetch(request);
+    if (!response.ok) throw new Error(`Could not precache ${path}: HTTP ${response.status}`);
+    await cache.put(url.href, response);
+  }));
+}
+
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(precacheCurrentShell().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {
-  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('xenlyf-shell-') && key !== CACHE_NAME).map(key => caches.delete(key)))).then(() => self.clients.claim()));
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith('xenlyf-shell-') && key !== CACHE_NAME).map(key => caches.delete(key)));
+    await self.clients.claim();
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) client.postMessage({ type: 'XENLYF_VERSION', version: APP_VERSION });
+  })());
+});
+
+self.addEventListener('message', event => {
+  if (event.data?.type === 'SKIP_WAITING') event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
-  if (request.mode === 'navigate') {
-    // HTML is the deployment entry point: prefer the network so users do not
-    // remain pinned to an old document, and fall back to the app shell offline.
-    event.respondWith(fetch(request).then(response => {
-      if (response && response.ok) {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
-        caches.open(CACHE_NAME).then(cache => cache.put('./index.html', response.clone()));
+
+  const url = new URL(request.url);
+  const isAppCodeOrDocument = request.mode === 'navigate'
+    || ['document', 'script', 'style', 'worker', 'manifest'].includes(request.destination)
+    || /\.(?:html?|m?js|css|webmanifest)$/i.test(url.pathname);
+
+  if (isAppCodeOrDocument) {
+    // Revalidate app code on every online load. The old worker's cache-first policy
+    // was the reason a refreshed page could keep executing stale JS and CSS.
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      try {
+        const response = await fetch(request, { cache: 'no-cache' });
+        if (response && response.ok) await cache.put(request, response.clone());
+        return response;
+      } catch {
+        const cached = await cache.match(request) || await cache.match(new URL(request.url).origin + url.pathname);
+        if (cached) return cached;
+        if (request.mode === 'navigate') {
+          const index = await cache.match(new URL('./index.html', self.registration.scope).href);
+          if (index) return index;
+        }
+        return Response.error();
       }
-      return response;
-    }).catch(() => caches.match(request).then(cached => cached || caches.match('./index.html'))));
+    })());
     return;
   }
-  event.respondWith(caches.match(request).then(cached => {
+
+  // Stable media and other shell assets retain a cache-first offline path.
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(request);
     if (cached) return cached;
-    return fetch(request).then(response => {
-      if (response && response.ok && request.url.startsWith(self.location.origin)) {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
-      }
+    try {
+      const response = await fetch(request);
+      if (response && response.ok) await cache.put(request, response.clone());
       return response;
-    }).catch(() => { throw new Error('This resource is not available offline.'); });
-  }));
+    } catch {
+      return Response.error();
+    }
+  })());
 });
 
 // System notifications open the relevant XENLYF workspace, focusing an existing

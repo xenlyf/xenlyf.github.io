@@ -10,6 +10,7 @@ const html = await read('index.html');
 const manifest = JSON.parse(await readFile(path.join(root, 'manifest.webmanifest'), 'utf8'));
 const packageJson = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
 const sw = await read('sw.js');
+const themeBootstrap = await read('assets/js/theme-bootstrap.js');
 const views = await read('assets/js/views.js');
 const app = await read('assets/js/app.js');
 const data = await read('assets/js/data.js');
@@ -25,8 +26,10 @@ const { icon } = await import('../assets/js/ui.js');
 const { jsonStringChunks } = await import('../assets/js/backup.js');
 const { readAndNormalizeBackup, commitBackupAfterSave } = await import('../assets/js/backup-core.js');
 
-assert.match(html, /<script type="module" src="\.\/assets\/js\/app\.js"><\/script>/);
+assert.match(html, /<script type="module" src="\.\/assets\/js\/app\.js\?v=3\.4\.8"><\/script>/);
 assert.match(html, /Content-Security-Policy/);
+assert.match(themeBootstrap, /localStorage\.getItem\('xenlyf-theme'/);
+assert.match(sw, /assets\/js\/theme-bootstrap\.js/);
 assert.match(html, /XENLYF 3\./);
 assert.equal(manifest.name.startsWith(`XENLYF ${APP_VERSION}`), true);
 assert.equal(packageJson.version, APP_VERSION, 'package and application versions must match');
@@ -402,7 +405,7 @@ assert.doesNotMatch(commandView, /Motivation check|Autonomy|Competence|Relatedne
 assert.match(renderPage(defaultState(), 'settings'), /data-page="guide"/);
 
 for (const file of [
-  'assets/css/app.css', 'assets/js/app.js', 'assets/js/data.js', 'assets/js/db.js', 'assets/js/ui.js', 'assets/js/views.js',
+  'assets/css/app.css', 'assets/js/theme-bootstrap.js', 'assets/js/app.js', 'assets/js/data.js', 'assets/js/db.js', 'assets/js/ui.js', 'assets/js/views.js',
   'assets/icons/favicon.svg', 'assets/icons/icon-192.png', 'assets/icons/icon-512.png',
   'manifest.webmanifest', 'sw.js', 'README.md', 'QA-REPORT.md', 'CHANGELOG.md', '.nojekyll',
 ]) await exists(file);
@@ -415,7 +418,7 @@ for (const asset of [
   './', './index.html', './manifest.webmanifest', './assets/css/app.css',
   './assets/js/app.js', './assets/js/db.js', './assets/js/data.js', './assets/js/ui.js', './assets/js/views.js',
   './assets/icons/favicon.svg', './assets/icons/icon-192.png', './assets/icons/icon-512.png',
-]) assert.ok(sw.includes(`'${asset}'`), `Service worker app-shell is missing ${asset}`);
+]) assert.ok(sw.includes(`'${asset}`), `Service worker app-shell is missing ${asset}`);
 
 
 const appSource = await readFile(new URL('../assets/js/app.js', import.meta.url), 'utf8');
@@ -453,10 +456,23 @@ assert.match(todayMarkup, /All progress statistics live once in the snapshot bel
 assert.doesNotMatch(todayMarkup, /Saved sessions today|Lectures completed|Recall sessions|Questions attempted/);
 
 // Prompt service-worker discovery and ensure an already-open app adopts the new shell.
-assert.match(app, /navigator\.serviceWorker\.register\('\.\/sw\.js', \{ updateViaCache: 'none' \}\)/);
+assert.match(app, /navigator\.serviceWorker\.register\(`\.\/sw\.js\?v=\$\{encodeURIComponent\(APP_VERSION\)\}`, \{ updateViaCache: 'none' \}\)/);
 assert.match(app, /registration\.update\(\)/);
 assert.match(app, /addEventListener\('controllerchange'/);
 assert.match(app, /location\.reload\(\)/);
 assert.match(app, /addEventListener\('visibilitychange'/);
-assert.match(sw, /if \(request\.mode === 'navigate'\)/);
-assert.match(sw, /fetch\(request\)\.then\(response =>/);
+assert.match(app, /startServiceWorkerUpdates\(\);\s*init\(\)\.catch/);
+assert.match(sw, /cache: 'reload'/);
+assert.match(sw, /cache: 'no-cache'/);
+assert.match(sw, /request\.destination/);
+assert.match(sw, /XENLYF_VERSION/);
+assert.match(sw, /SKIP_WAITING/);
+assert.match(html, /app\.js\?v=3\.4\.8/);
+assert.match(html, /app\.css\?v=3\.4\.8/);
+assert.match(html, /theme-bootstrap\.js\?v=3\.4\.8/);
+for (const asset of ['./manifest.webmanifest', './assets/js/theme-bootstrap.js', './assets/css/app.css', './assets/js/app.js']) {
+  assert.ok(sw.includes(`'${asset}?v=${APP_VERSION}'`), `Service worker must precache the versioned asset ${asset}`);
+}
+assert.match(css, /color-scheme: only light !important/);
+assert.match(app, /localStorage\.setItem\('xenlyf-theme'/);
+assert.match(app, /colorScheme\.content = effectiveTheme === 'light' \? 'light' : 'dark'/);

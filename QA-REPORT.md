@@ -278,3 +278,25 @@ See `PHASE-4-OPERATIONS.md` for the detailed change inventory and data / behavio
 - `npm test`: all test stages passed after this change. The persistence suite's IndexedDB warning traces are expected fault-injection cases.
 - No database schema changes, migrations, or local-data clearing.
 - Not verified: real-browser update timing, hosting/CDN cache headers, and physical-device behavior. The origin must deploy `sw.js` and all referenced assets together; an indefinitely cached `sw.js` at the hosting/CDN layer can still delay discovery.
+
+
+### Phase 13 — Brave mobile theme and update delivery (3.4.8)
+
+- Corrected theme application for mobile browser auto-dark treatment with `color-scheme: only light`, explicit canvas colors, and a synchronous pre-paint preference hint.
+- Changed app document / script / stylesheet / manifest requests to network-first revalidation, retaining cached resources as the offline fallback.
+- Began update registration before workspace initialization; versioned the service-worker URL; added version messaging and a once-per-version reload guard.
+- Added regression assertions for the theme bootstrap, light-only scheme, versioned asset URLs, service-worker update check and network-first cache strategy.
+- The automated suite and archive checks are recorded in the release verification log.
+- Not verified: visual rendering on a physical Brave Android device; CDN cache behavior and actual deployment propagation remain origin/device checks.
+- No database schema changes, migrations or local-data clearing.
+
+### Phase 13 release verification record (3.4.8)
+
+- `npm test`: **passed** all application test stages, including persistence fault-injection, smoke, feature, connected workflow, Learning, operations, analytics, settings, quality, backup, notifications and build assertions. The IndexedDB warning traces are expected fault-injection scenarios; each corresponding test stage completed successfully.
+- `node --check`: **passed** for all JavaScript application modules, test modules and `sw.js`.
+- `tinycss2`: **passed**, 782 top-level stylesheet rules and zero CSS token/parser errors.
+- `package.json` and `manifest.webmanifest`: **passed** JSON parsing and version consistency checks.
+- Fresh extraction of the generated ZIP: full `npm test` passed again; all JavaScript syntax checks passed again.
+- ZIP container integrity: checked with `unzip -t`.
+- Physical Brave Android / iOS visual rendering and deployment-host/CDN behavior remain unverified. No real-device pass is claimed.
+- A headless Chromium visual-check attempt was also made, but the browser process did not complete within a 25-second timeout and emitted container D-Bus / zygote errors. No computed-style or visual browser result is claimed from that attempt.

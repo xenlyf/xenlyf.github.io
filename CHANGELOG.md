@@ -350,3 +350,13 @@
 - Reload an already-controlled tab when a new service worker takes control, so the running UI picks up the new application code.
 - Prefer network-fresh navigation HTML with an offline app-shell fallback.
 - No database schema changes, migrations, or user-data resets.
+
+
+## 3.4.8 — Brave mobile theme and reliable updates
+- Light mode now uses `color-scheme: only light`, explicit light canvas colors, and a complete final palette to resist mobile browser auto-darkening.
+- Added an early theme bootstrap using a localStorage hint; IndexedDB remains the authoritative saved preference.
+- Began service-worker registration and update checking before workspace initialization.
+- Versioned the service-worker script URL and main HTML asset URLs for each release.
+- Changed navigation, JS, CSS and manifest delivery to network-first revalidation with offline cache fallback.
+- Added worker-version messages so already-open clients reload when the active worker and running application versions differ.
+- No database schema changes, migrations or user-data resets.

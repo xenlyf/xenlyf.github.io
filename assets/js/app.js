@@ -1,6 +1,6 @@
 import { loadState, saveState, clearState } from './db.js';
 import {
-  defaultState, normaliseState, createId, todayKey, addDays, parseDate, formatDate, formatTime, formatLiveTime, setFormatPreferences, searchWorkspaceRecords, startOfWeek, formatDuration, sortAcademicStages, chapterLectureCountMode,
+  APP_VERSION, defaultState, normaliseState, createId, todayKey, addDays, parseDate, formatDate, formatTime, formatLiveTime, setFormatPreferences, searchWorkspaceRecords, startOfWeek, formatDuration, sortAcademicStages, chapterLectureCountMode,
   currentTimerMs, dueReviews, dueTaskReminders, reminderLeadMinutes, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams,
   createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews, normalizeReviewQuality, nextTaskDate, taskTimeConflict, rescheduleLinkedReviewTasks, suggestNextTimeSlot, copyOneOffTasksToNextWeek, reorderAcademicStages, isTaskClosed, prioritizeRecoveryTasks, suggestRecoveryDate, nearestExamDateForLecture, detachDeletedLearningLinks, escapeHTML as e,
 } from './data.js';
@@ -96,11 +96,14 @@ const THEME_BROWSER_COLORS = {
 function applyTheme() {
   const selectedTheme = state.settings.theme || 'system';
   document.documentElement.dataset.theme = selectedTheme;
+  try { localStorage.setItem('xenlyf-theme', selectedTheme); } catch { /* IndexedDB preference remains authoritative. */ }
   const effectiveTheme = selectedTheme === 'system'
     ? (window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light')
     : selectedTheme;
   const themeColor = $('meta[name="theme-color"]');
   if (themeColor) themeColor.content = THEME_BROWSER_COLORS[effectiveTheme] || THEME_BROWSER_COLORS.light;
+  const colorScheme = $('meta[name="color-scheme"]');
+  if (colorScheme) colorScheme.content = effectiveTheme === 'light' ? 'light' : 'dark';
   document.documentElement.classList.toggle('compact', Boolean(state.settings.compact));
   setFormatPreferences(state.settings);
 }
@@ -1814,29 +1817,6 @@ async function init() {
   startTaskReminderLoop();
   // Save any normalised state and make sure the first visit has a durable database entry.
   await persist({rerender:false});
-  if('serviceWorker' in navigator && (location.protocol==='https:'||location.hostname==='localhost')){
-    // A newly activated worker controls this tab, but it cannot replace the
-    // JavaScript already running in memory. Reload once on an actual controller
-    // change so the visible app version matches the newly installed shell.
-    const hadController = Boolean(navigator.serviceWorker.controller);
-    let reloadingForUpdate = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController || reloadingForUpdate) return;
-      reloadingForUpdate = true;
-      location.reload();
-    });
-    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(registration => {
-      // Do not wait for the browser's periodic service-worker update check.
-      return registration.update().catch(error => console.warn('XENLYF update check failed:', error));
-    }).catch(error=>console.warn('Service worker registration failed:',error));
-    // Recheck after a suspended tab returns to the foreground. This also helps
-    // installed PWAs discover a deployment without requiring a full browser restart.
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        navigator.serviceWorker.getRegistration().then(registration => registration?.update()).catch(error => console.warn('XENLYF update check failed:', error));
-      }
-    });
-  }
   // Step-by-step onboarding. The latest completed step is saved, so closing and
   // reopening the app resumes the wizard without discarding completed setup.
   if(!state.ui.onboardingDismissed && (!state.subjects.length || state.ui.onboardingStarted)) {
@@ -1844,4 +1824,66 @@ async function init() {
   }
 }
 
+function startServiceWorkerUpdates() {
+  if (!('serviceWorker' in navigator) || !(location.protocol === 'https:' || location.hostname === 'localhost')) return;
+
+  let hadController = Boolean(navigator.serviceWorker.controller);
+  let reloadStarted = false;
+  let checking = false;
+  let lastCheckAt = 0;
+
+  const reloadOnce = target => {
+    if (reloadStarted) return;
+    const key = `xenlyf-reload-${String(target || 'new-worker').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    try {
+      if (sessionStorage.getItem(key) === 'done') return;
+      sessionStorage.setItem(key, 'done');
+    } catch { /* The in-memory guard still prevents a same-document reload loop. */ }
+    reloadStarted = true;
+    location.reload();
+  };
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    const controller = navigator.serviceWorker.controller;
+    if (hadController && controller) {
+      let workerVersion = controller.scriptURL;
+      try { workerVersion = new URL(controller.scriptURL).searchParams.get('v') || controller.scriptURL; } catch { /* Keep script URL fallback. */ }
+      reloadOnce(`worker-${workerVersion}`);
+    }
+    hadController = Boolean(controller);
+  });
+
+  navigator.serviceWorker.addEventListener('message', event => {
+    const message = event.data || {};
+    if (message.type === 'XENLYF_VERSION' && message.version && message.version !== APP_VERSION) {
+      reloadOnce(`version-${message.version}`);
+    }
+  });
+
+  const checkForUpdate = async ({ force = false } = {}) => {
+    const now = Date.now();
+    if (checking || document.visibilityState !== 'visible' || (!force && now - lastCheckAt < 15000)) return;
+    checking = true;
+    lastCheckAt = now;
+    try {
+      // The query changes with every release to defeat stale CDN/browser entries for sw.js.
+      const registration = await navigator.serviceWorker.register(`./sw.js?v=${encodeURIComponent(APP_VERSION)}`, { updateViaCache: 'none' });
+      await registration.update();
+      if (registration.waiting) registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+    } catch (error) {
+      console.warn('XENLYF update check failed:', error);
+    } finally {
+      checking = false;
+    }
+  };
+
+  // Run before loading state and rendering so the update lifecycle is listening as early as possible.
+  void checkForUpdate({ force: true });
+  window.addEventListener('pageshow', () => void checkForUpdate());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') void checkForUpdate();
+  });
+}
+
+startServiceWorkerUpdates();
 init().catch(error=>{console.error(error);document.body.innerHTML=`<main style="padding:30px;font:14px system-ui"><h1>XENLYF could not start</h1><p>${e(error.message)}</p><p>Try opening the app in a modern browser with local storage enabled.</p></main>`;});

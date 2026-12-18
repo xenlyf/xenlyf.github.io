@@ -318,3 +318,7 @@ Light mode now explicitly restores its full palette after the design-system toke
 
 ### Version 3.4.7 deployment update behavior
 XENLYF now checks for service-worker updates when it starts and when an installed app returns to the foreground. Existing controlled tabs reload when a new worker takes control, and navigation requests prefer current server HTML while retaining an offline fallback. Deploy the complete release together; browser/CDN hosting must still serve `sw.js` with revalidation (not an indefinitely immutable cache policy).
+
+
+### Version 3.4.8 — Brave mobile theme and update delivery
+Light mode explicitly opts out of automatic dark-scheme treatment, including mobile Chromium-derived browser behavior, and applies its preference before the main stylesheet when a previously selected theme hint is available. The saved IndexedDB preference remains authoritative. HTML, JavaScript and CSS now revalidate through the network on online loads, with cached fallback when offline. The service worker is versioned in its registration URL and update checks begin before workspace initialization. Deploy the complete release together; the CDN/origin must still revalidate the service-worker script.
