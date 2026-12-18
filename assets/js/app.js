@@ -88,8 +88,19 @@ function startLiveClock() {
   liveClockInterval = setInterval(updateLiveClock, 1000);
 }
 
+const THEME_BROWSER_COLORS = {
+  light: '#f4f7f4', dark: '#101713', dracula: '#242633',
+  catppuccin: '#1e1e2e', amoled: '#000000',
+};
+
 function applyTheme() {
-  document.documentElement.dataset.theme = state.settings.theme || 'system';
+  const selectedTheme = state.settings.theme || 'system';
+  document.documentElement.dataset.theme = selectedTheme;
+  const effectiveTheme = selectedTheme === 'system'
+    ? (window.matchMedia?.('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light')
+    : selectedTheme;
+  const themeColor = $('meta[name="theme-color"]');
+  if (themeColor) themeColor.content = THEME_BROWSER_COLORS[effectiveTheme] || THEME_BROWSER_COLORS.light;
   document.documentElement.classList.toggle('compact', Boolean(state.settings.compact));
   setFormatPreferences(state.settings);
 }
@@ -1646,6 +1657,10 @@ function startTaskReminderLoop() {
 
 async function init() {
   state=await loadState();setFormatPreferences(state.settings);page='today';state.ui.activePage='today';rebalanceAdaptiveReviews(state);
+  const systemThemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  const refreshSystemTheme = () => { if (state.settings.theme === 'system') applyTheme(); };
+  if (typeof systemThemeQuery?.addEventListener === 'function') systemThemeQuery.addEventListener('change', refreshSystemTheme);
+  else systemThemeQuery?.addListener?.(refreshSystemTheme);
   if(state.timer?.running){state.timer.elapsedBeforeStart=currentTimerMs(state);state.timer.running=false;state.timer.startedAt=null;}
   document.body.innerHTML=renderShell(state,page);
   syncViewportLayout();

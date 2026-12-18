@@ -1,4 +1,17 @@
-# XENLYF 3.4.3 — Consolidated release and QA report
+# XENLYF 3.4.4 — Consolidated release and QA report
+
+## 3.4.4 theme verification
+
+- Root cause: the Phase 2 design-token refresh introduced a later `:root` rule with equal specificity to the earlier `[data-theme="..."]` palette selectors. The later defaults therefore won the CSS cascade, making the selected dark/alternate palettes appear inactive.
+- Fix: palette selectors now use `html[data-theme="..."]`, whose specificity is higher than `:root`; System mode is kept in sync with `prefers-color-scheme`.
+- Browser chrome / installed-app theme color is updated for the selected palette and follows OS changes while System mode is active.
+- Build assertions verify selector specificity, palette tokens, metadata update logic, and the system-preference listener.
+- This release has passed the Node-based regression suite. A live browser rendering test has not been claimed because Chromium startup/navigation was blocked in the available environment.
+- `npm test`: all 11 test commands passed (persistence, smoke, feature, connected-workflow, Phase 3–8 suites, and build assertions). Expected IndexedDB warning traces come from tests that deliberately simulate unavailable / blocked storage.
+- `node --check` passed for application JavaScript, data modules and test modules; package and manifest JSON validated; CSS parser reported 767 top-level rules and zero parse errors.
+- App, package, manifest and service-worker cache identifiers all report 3.4.4. Database remains schema version 6; no migration or runtime dependency was introduced.
+
+# Previous release verification history
 
 ## 3.4.3 backup / restore verification
 

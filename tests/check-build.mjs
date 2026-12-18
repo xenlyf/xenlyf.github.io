@@ -93,6 +93,17 @@ assert.match(css, /@media \(max-width: 600px\)/);
 assert.match(css, /@media \(max-width: 380px\)/);
 assert.match(css, /\.mobile-dock[\s\S]*border-radius: 16px/);
 assert.match(css, /\[data-theme=\"system\"\][\s\S]*--bg: #101713/);
+// Theme palette selectors must outrank the later :root design-token reset.
+for (const theme of ['dark', 'dracula', 'catppuccin', 'amoled', 'system']) {
+  assert.match(css, new RegExp(`html\\[data-theme=\"${theme}\"\\]\\s*\\{`), `${theme} palette selector must have higher specificity than :root`);
+}
+assert.match(css, /html\[data-theme=\"dark\"\][\s\S]*--bg: #101713/);
+assert.match(css, /html\[data-theme=\"dracula\"\][\s\S]*--bg: #242633/);
+assert.match(css, /html\[data-theme=\"catppuccin\"\][\s\S]*--bg: #1e1e2e/);
+assert.match(css, /html\[data-theme=\"amoled\"\][\s\S]*--bg: #000000/);
+assert.match(app, /const THEME_BROWSER_COLORS = \{/);
+assert.match(app, /themeColor\.content = THEME_BROWSER_COLORS\[effectiveTheme\]/);
+assert.match(app, /systemThemeQuery\.addEventListener\('change', refreshSystemTheme\)/);
 assert.match(css, /\.topbar \.sidebar-toggle\[hidden\].*display:none !important/);
 assert.match(css, /body\.sidebar-visible \.topbar \.sidebar-toggle \{ display:none !important; \}/);
 assert.match(css, /\.sidebar::-webkit-scrollbar:horizontal \{ height:0; \}/);

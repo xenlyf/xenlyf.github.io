@@ -1,3 +1,11 @@
+## 3.4.4 — Theme selection and palette cascade fix
+
+- Fixed the root cause of non-working dark, Dracula, Catppuccin and AMOLED themes: a later `:root` design-token refresh had equal selector specificity and overrode the earlier theme palette declarations. Theme selectors now use `html[data-theme="…"]`, which correctly outranks the later `:root` defaults.
+- Kept the System theme responsive to the operating-system color preference and refreshes it when that preference changes.
+- Updated the browser/installed-app `theme-color` metadata to match the selected palette, including the effective System theme.
+- Added build assertions that protect theme selector specificity and palette tokens from future CSS regressions.
+- Bumped the application and service-worker cache version to 3.4.4. No data migration or runtime dependency was introduced.
+
 ## 3.4.3 — Scalable backup and restore
 
 - Removed the fixed 20 MB JSON import ceiling. Large backups are read, parsed and normalized in a background module worker when supported.

@@ -1,4 +1,8 @@
-# XENLYF 3.4.3
+# XENLYF 3.4.4
+
+## 3.4.4 — Theme selection and palette cascade fix
+
+Theme choices now apply correctly. Theme palette selectors have higher specificity than the later base design-token block, and the browser/installed-app theme color follows the selected palette. System mode responds when the operating-system color preference changes. No database migration or runtime dependency was added.
 
 ## 3.4.3 — Scalable backup and restore
 
