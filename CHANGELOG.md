@@ -342,3 +342,11 @@
 - Fixed Light mode palette tokens being overridden by the later design-system `:root` token refresh.
 - Added an explicit high-specificity light palette and a regression assertion.
 - Bumped service-worker cache and application metadata to 3.4.6.
+
+
+## 3.4.7 — Faster deployment updates
+- Trigger an immediate service-worker update check at startup and when a suspended app returns to the foreground.
+- Disable HTTP cache reuse for service-worker script update checks.
+- Reload an already-controlled tab when a new service worker takes control, so the running UI picks up the new application code.
+- Prefer network-fresh navigation HTML with an offline app-shell fallback.
+- No database schema changes, migrations, or user-data resets.

@@ -1815,7 +1815,27 @@ async function init() {
   // Save any normalised state and make sure the first visit has a durable database entry.
   await persist({rerender:false});
   if('serviceWorker' in navigator && (location.protocol==='https:'||location.hostname==='localhost')){
-    navigator.serviceWorker.register('./sw.js').catch(error=>console.warn('Service worker registration failed:',error));
+    // A newly activated worker controls this tab, but it cannot replace the
+    // JavaScript already running in memory. Reload once on an actual controller
+    // change so the visible app version matches the newly installed shell.
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let reloadingForUpdate = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloadingForUpdate) return;
+      reloadingForUpdate = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(registration => {
+      // Do not wait for the browser's periodic service-worker update check.
+      return registration.update().catch(error => console.warn('XENLYF update check failed:', error));
+    }).catch(error=>console.warn('Service worker registration failed:',error));
+    // Recheck after a suspended tab returns to the foreground. This also helps
+    // installed PWAs discover a deployment without requiring a full browser restart.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        navigator.serviceWorker.getRegistration().then(registration => registration?.update()).catch(error => console.warn('XENLYF update check failed:', error));
+      }
+    });
   }
   // Step-by-step onboarding. The latest completed step is saved, so closing and
   // reopening the app resumes the wizard without discarding completed setup.

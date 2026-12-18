@@ -267,3 +267,14 @@ See `PHASE-4-OPERATIONS.md` for the detailed change inventory and data / behavio
 - At the Phase 5 release, app version, package version, manifest title and service-worker cache identified 3.4.0; Phase 6 updates and rechecks those identifiers as 3.4.1.
 - A headless Chromium invocation against a local HTTP server did not complete before timeout and emitted environment DBus / zygote errors. This is recorded as a failed browser-test attempt; no visual or interaction QA is claimed from it.
 - ZIP archive integrity is verified after packaging.
+
+### Phase 12 — Faster deployment update delivery (3.4.7)
+
+- Added an explicit service-worker update check immediately after registration and on return to the foreground.
+- Set `updateViaCache: 'none'` for service-worker script update checks.
+- Existing controlled tabs reload once when a replacement worker takes control, ensuring the already-running JavaScript is replaced by the new release.
+- Navigation HTML is now network-first, with cached app-shell fallback while offline.
+- Automated build assertions cover update registration, explicit update checks, controller-change reload, foreground rechecks and network-first navigation.
+- `npm test`: all test stages passed after this change. The persistence suite's IndexedDB warning traces are expected fault-injection cases.
+- No database schema changes, migrations, or local-data clearing.
+- Not verified: real-browser update timing, hosting/CDN cache headers, and physical-device behavior. The origin must deploy `sw.js` and all referenced assets together; an indefinitely cached `sw.js` at the hosting/CDN layer can still delay discovery.

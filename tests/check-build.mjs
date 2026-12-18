@@ -451,3 +451,12 @@ console.log('XENLYF build checks passed.');
 const todayMarkup = renderPage(defaultState(), 'today');
 assert.match(todayMarkup, /All progress statistics live once in the snapshot below/);
 assert.doesNotMatch(todayMarkup, /Saved sessions today|Lectures completed|Recall sessions|Questions attempted/);
+
+// Prompt service-worker discovery and ensure an already-open app adopts the new shell.
+assert.match(app, /navigator\.serviceWorker\.register\('\.\/sw\.js', \{ updateViaCache: 'none' \}\)/);
+assert.match(app, /registration\.update\(\)/);
+assert.match(app, /addEventListener\('controllerchange'/);
+assert.match(app, /location\.reload\(\)/);
+assert.match(app, /addEventListener\('visibilitychange'/);
+assert.match(sw, /if \(request\.mode === 'navigate'\)/);
+assert.match(sw, /fetch\(request\)\.then\(response =>/);

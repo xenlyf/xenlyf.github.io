@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xenlyf-shell-v3.4.6';
+const CACHE_NAME = 'xenlyf-shell-v3.4.7';
 const APP_SHELL = [
   './',
   './index.html',
@@ -28,6 +28,19 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
+  if (request.mode === 'navigate') {
+    // HTML is the deployment entry point: prefer the network so users do not
+    // remain pinned to an old document, and fall back to the app shell offline.
+    event.respondWith(fetch(request).then(response => {
+      if (response && response.ok) {
+        const copy = response.clone();
+        caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
+        caches.open(CACHE_NAME).then(cache => cache.put('./index.html', response.clone()));
+      }
+      return response;
+    }).catch(() => caches.match(request).then(cached => cached || caches.match('./index.html'))));
+    return;
+  }
   event.respondWith(caches.match(request).then(cached => {
     if (cached) return cached;
     return fetch(request).then(response => {
@@ -36,10 +49,7 @@ self.addEventListener('fetch', event => {
         caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
       }
       return response;
-    }).catch(() => {
-      if (request.mode === 'navigate') return caches.match('./index.html');
-      throw new Error('This resource is not available offline.');
-    });
+    }).catch(() => { throw new Error('This resource is not available offline.'); });
   }));
 });
 

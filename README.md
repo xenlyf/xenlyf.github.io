@@ -314,3 +314,7 @@ The desktop top-bar and mobile in-drawer sidebar controls use the same minimal p
 
 ### Version 3.4.6 theme correction
 Light mode now explicitly restores its full palette after the design-system token refresh. The saved theme preference and database schema are unchanged. After deploying this release, reload the app so the 3.4.6 service-worker cache is installed.
+
+
+### Version 3.4.7 deployment update behavior
+XENLYF now checks for service-worker updates when it starts and when an installed app returns to the foreground. Existing controlled tabs reload when a new worker takes control, and navigation requests prefer current server HTML while retaining an offline fallback. Deploy the complete release together; browser/CDN hosting must still serve `sw.js` with revalidation (not an indefinitely immutable cache policy).
