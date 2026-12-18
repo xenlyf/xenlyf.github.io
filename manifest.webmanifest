@@ -1,13 +1,13 @@
 {
-  "name": "XENLYF 3.3.4 — Personal Operating System",
+  "name": "XENLYF 3.4.3 — Personal Operating System",
   "short_name": "XENLYF",
   "description": "A private, local-first workspace for learning, execution, reflection, and direction.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#f5f8f5",
-  "theme_color": "#286b57",
+  "background_color": "#f4f7f4",
+  "theme_color": "#276b52",
   "icons": [
     {
       "src": "./assets/icons/icon-192.png",

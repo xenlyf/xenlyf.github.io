@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import {
   APP_VERSION, STORAGE_SCHEMA, ACADEMIC_STAGES, academicStageLabel, sortAcademicStages, chapterLectureCountMode, chapterLectureCountLabel, defaultState, normaliseState, subjectStats, dueReviews,
-  upcomingReviews, todayKey, currentTimerMs, examSubjectIds, detachSubjectFromExams,
+  upcomingReviews, todayKey, currentTimerMs, examSubjectIds, detachSubjectFromExams, detachDeletedLearningLinks,
   createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews,
   updateFSRSMemory, fsrsNextInterval, nextTaskDate, taskTimeConflict,
-  taskDurationMinutes, suggestNextTimeSlot, recurrenceLabel, copyOneOffTasksToNextWeek, reorderAcademicStages, isTaskClosed, overdueTasks, overdueReviews,
+  taskDurationMinutes, suggestNextTimeSlot, recurrenceLabel, copyOneOffTasksToNextWeek, reorderAcademicStages, isTaskClosed, overdueTasks, overdueReviews, setFormatPreferences,
 } from '../assets/js/data.js';
 import { renderPage, renderShell } from '../assets/js/views.js';
 
 const state = defaultState();
-assert.equal(APP_VERSION, '3.3.4');
+assert.match(APP_VERSION, /^3\.\d+\.\d+$/, 'application version uses semantic release numbering');
 const recoveryData = {
   tasks: [
     { id: 'missed-old', title: 'Old task', date: '2026-12-10', done: false },
@@ -28,6 +28,29 @@ const recoveryData = {
 assert.equal(isTaskClosed(recoveryData.tasks[3]), true);
 assert.deepEqual(overdueTasks(recoveryData, '2026-12-16').map(task => task.id), ['missed-old', 'missed-new']);
 assert.deepEqual(overdueReviews(recoveryData, '2026-12-16').map(review => review.id), ['review-old', 'review-new']);
+
+// Deleting learning records must preserve operational history while detaching
+// references that would otherwise leave orphaned review tasks and study sessions.
+const cleanupState = defaultState();
+cleanupState.tasks.push(
+  { id: 'task-review', title: 'Review: Limits', subjectId: 'subject-a', chapterId: 'chapter-a', lectureId: 'lecture-a', reviewId: 'review-a', completeLinkedLecture: true },
+  { id: 'task-chapter', title: 'Revise algebra', subjectId: 'subject-a', chapterId: 'chapter-a', lectureId: '', reviewId: '' },
+);
+cleanupState.sessions.push({ id: 'session-a', durationMs: 1800000, subjectId: 'subject-a', chapterId: 'chapter-a', lectureId: 'lecture-a', taskTitle: 'Review: Limits' });
+cleanupState.timer = { ...cleanupState.timer, subjectId: 'subject-a', chapterId: 'chapter-a', lectureId: 'lecture-a' };
+detachDeletedLearningLinks(cleanupState, { chapterIds: ['chapter-a'], lectureIds: ['lecture-a'], reviewIds: ['review-a'] });
+assert.equal(cleanupState.tasks[0].reviewId, '', 'a deleted review must not leave a non-completable review task');
+assert.equal(cleanupState.tasks[0].lectureId, '', 'deleted lecture links are detached from tasks');
+assert.equal(cleanupState.tasks[0].completeLinkedLecture, false, 'deleted lecture links cannot auto-complete a missing lecture');
+assert.equal(cleanupState.tasks[1].subjectId, 'subject-a', 'chapter deletion should retain a valid subject relationship');
+assert.equal(cleanupState.tasks[1].chapterId, '', 'deleted chapter links are detached from tasks');
+assert.equal(cleanupState.sessions[0].durationMs, 1800000, 'study time history is preserved');
+assert.equal(cleanupState.sessions[0].chapterId, '', 'deleted chapter links are detached from session history');
+assert.equal(cleanupState.sessions[0].subjectId, 'subject-a', 'valid subject links are retained after chapter deletion');
+assert.equal(cleanupState.timer.lectureId, '', 'running timer learning links are cleared safely');
+detachDeletedLearningLinks(cleanupState, { subjectId: 'subject-a', chapterIds: ['chapter-a'], lectureIds: ['lecture-a'] });
+assert.equal(cleanupState.tasks[1].subjectId, '', 'subject deletion detaches the remaining task relationship');
+assert.equal(cleanupState.sessions[0].subjectId, '', 'subject deletion detaches session metadata without deleting the session');
 const recoveryViewState = defaultState();
 recoveryViewState.tasks.push({ id: 'recover-task', title: 'Complete mechanics worksheet', date: '2000-01-01', done: false, priority: 'high' });
 recoveryViewState.tasks.push({ id: 'skip-history', title: 'Old optional task', date: '2000-01-01', done: false, recoveryStatus: 'skipped', skipReason: 'No longer relevant', lastRecoveredAt: '2026-12-15T10:00:00.000Z' });
@@ -204,7 +227,32 @@ assert.deepEqual(detached.exams[0].subjectIds, ['chem']);
 assert.deepEqual(detached.testResults.map(test => test.id), ['keep-chem']);
 const examWithProgress = normaliseState({ subjects: [{ id: 'phys', name: 'Physics' }], exams: [{ id: 'exam-progress', name: 'Final', subjectIds: ['phys'], subjectCoverage: { phys: 65 } }] });
 assert.equal(examWithProgress.exams[0].subjectCoverage.phys, 65);
-assert.throws(() => normaliseState({ exams: [{ id: 'exam-bad', subjectIds: ['phys'], subjectCoverage: { phys: 120 } }] }), /Invalid exam syllabus coverage/);
+assert.throws(() => normaliseState({ subjects: [{ id: 'phys', name: 'Physics' }], exams: [{ id: 'exam-bad', subjectIds: ['phys'], subjectCoverage: { phys: 120 } }] }), /Invalid exam syllabus coverage/);
+
+assert.throws(() => normaliseState({ chapters: [{ id: 'orphan-chapter', subjectId: 'missing-subject', name: 'Orphan' }] }), /existing subject/);
+assert.throws(() => normaliseState({ subjects: [{ id: 's', name: 'Physics' }], chapters: [{ id: 'c', subjectId: 's', name: 'Mechanics' }], lectures: [{ id: 'l', chapterId: 'missing-chapter', title: 'Orphan lecture' }] }), /existing chapter/);
+assert.throws(() => normaliseState({
+  subjects: [{ id: 's', name: 'Physics' }],
+  chapters: [
+    { id: 'a', subjectId: 's', name: 'A', prerequisiteIds: ['b'] },
+    { id: 'b', subjectId: 's', name: 'B', prerequisiteIds: ['a'] },
+  ],
+}), /circular dependencies/);
+const importedBadTypes = normaliseState({ settings: { reminders: 'false', compact: 'false', showWeekends: 'false' }, ui: { onboardingDismissed: 'false' } });
+assert.equal(importedBadTypes.settings.reminders, false, 'string values must not silently enable notifications');
+assert.equal(importedBadTypes.settings.compact, false, 'string values must not silently enable compact layout');
+assert.equal(importedBadTypes.settings.showWeekends, true, 'invalid boolean values fall back to the safe default');
+assert.equal(importedBadTypes.ui.onboardingDismissed, false, 'string false must not be interpreted as a true onboarding flag');
+const orphanLinks = normaliseState({
+  tasks: [{ id: 'orphan-task', title: 'Preserve this task', date: '2026-12-18', subjectId: 'missing-subject', chapterId: 'missing-chapter', lectureId: 'missing-lecture', completeLinkedLecture: true, reviewId: 'missing-review' }],
+  sessions: [{ id: 'orphan-session', date: '2026-12-18', durationMs: 60000, subjectId: 'missing-subject', chapterId: 'missing-chapter', lectureId: 'missing-lecture', taskTitle: 'Historical task' }],
+});
+assert.equal(orphanLinks.tasks[0].title, 'Preserve this task', 'orphaned Planner items remain intact');
+assert.equal(orphanLinks.tasks[0].lectureId, '', 'invalid learning links are detached from tasks');
+assert.equal(orphanLinks.tasks[0].completeLinkedLecture, false, 'orphaned links cannot trigger a missing lecture completion');
+assert.equal(orphanLinks.tasks[0].reviewId, '', 'invalid review links are detached');
+assert.equal(orphanLinks.sessions[0].durationMs, 60000, 'historical study time is preserved');
+assert.equal(orphanLinks.sessions[0].subjectId, '', 'invalid session links are detached without deleting the session');
 
 // Cross-exam syllabus matrix: each canonical chapter can map to several compatible exams.
 const crossExamState = normaliseState({
@@ -442,6 +490,7 @@ assert.match(exampleProblems, /I noticed \[what happened\] in \[the situation\]/
 assert.match(exampleProblems, /does not need a cause, lesson or solution/);
 const plannerState = defaultState();
 plannerState.tasks.push({ id: 'timed-task', title: 'Deep work', date: todayKey(), startTime: '09:00', endTime: '10:00', priority: 'high', done: false, recurrence: { frequency: 'none' } });
+setFormatPreferences({ timeFormat: '24h' });
 const plannerMarkup = renderPage(plannerState, 'planner');
 assert.match(plannerMarkup, /09:00/);
 assert.match(plannerMarkup, /10:00 · 60m/);

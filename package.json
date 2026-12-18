@@ -1,10 +1,10 @@
 {
   "name": "xenlyf-2",
-  "version": "3.3.4",
+  "version": "3.4.3",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node tests/run-db-tests.mjs && node tests/run-smoke.mjs && node tests/run-features-2-9.mjs && node tests/run-connected-workflows.mjs && node tests/check-build.mjs"
+    "test": "node tests/run-db-tests.mjs && node tests/run-smoke.mjs && node tests/run-features-2-9.mjs && node tests/run-connected-workflows.mjs && node tests/run-phase3-learning.mjs && node tests/run-phase4-operations.mjs && node tests/run-phase5-analytics.mjs && node tests/run-phase6-settings.mjs && node tests/run-phase7-quality.mjs && node tests/run-phase8-backup.mjs && node tests/check-build.mjs"
   },
   "description": "Standalone local-first PWA. No build step or runtime dependency required."
 }

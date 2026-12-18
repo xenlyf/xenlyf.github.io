@@ -9,7 +9,7 @@ const paths = {
   compass: '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2.2 5.2-5.3 2.3 2.3-5.3z"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   'scan-search': '<path d="M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3m-8 0H5a1 1 0 0 1-1-1v-3"/><circle cx="10.8" cy="10.8" r="3.2"/><path d="m13.2 13.2 3 3"/>',
-  settings: '<circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.8-.6a8 8 0 0 1-1.7 1l-.3 1.9h-2.8l-.3-1.9a8 8 0 0 1-1.7-1l-1.8.6-1.4-2.4 1.5-1.2a7 7 0 0 1 0-2l-1.5-1.2 1.4-2.4 1.8.6a8 8 0 0 1 1.7-1l.3-1.9h2.8l.3 1.9a8 8 0 0 1 1.7 1l1.8-.6 1.4 2.4-1.5 1.2a7 7 0 0 1 0 2Z" transform="translate(-1 -1)"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.8-.6a8 8 0 0 1-1.7 1l-.3 1.9h-2.8l-.3-1.9a8 8 0 0 1-1.7-1l-1.8.6-1.4-2.4 1.5-1.2a7 7 0 0 1 0-2l-1.5-1.2 1.4-2.4 1.8.6a8 8 0 0 1 1.7-1l.3-1.9h2.8l.3 1.9a8 8 0 0 1 1.7 1l1.8-.6 1.4 2.4-1.5 1.2a8 8 0 0 1 0 2Z" transform="translate(-1 -1)"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
@@ -34,6 +34,8 @@ const paths = {
   circle: '<circle cx="12" cy="12" r="8"/>',
 };
 
+let modalReturnFocus = null;
+
 export function icon(name, size = 18) {
   const body = paths[name] || paths.circle;
   return `<svg class="icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -53,11 +55,56 @@ export function toast(message, type = 'success') {
   }, 2800);
 }
 
+function setModalBackgroundInert(inert) {
+  const host = document.getElementById('overlay');
+  const shell = host?.parentElement;
+  if (shell) {
+    for (const child of shell.children) {
+      if (child !== host) child.inert = inert;
+    }
+  }
+  document.body?.classList.toggle('modal-open', inert);
+}
+
+function handleModalKeydown(event) {
+  const host = document.getElementById('overlay');
+  const modal = host?.querySelector('.modal');
+  if (!modal) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeModal();
+    return;
+  }
+  if (event.key !== 'Tab') return;
+  const focusable = [...modal.querySelectorAll('a[href],button:not([disabled]),input:not([type="hidden"]):not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')]
+    .filter(element => !element.hidden && element.getAttribute('aria-hidden') !== 'true' && element.getClientRects().length > 0);
+  if (!focusable.length) {
+    event.preventDefault();
+    modal.focus({ preventScroll: true });
+    return;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+    event.preventDefault();
+    last.focus({ preventScroll: true });
+  } else if (!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+    event.preventDefault();
+    first.focus({ preventScroll: true });
+  }
+}
+
 export function openModal({ title, subtitle = '', content, submitLabel = 'Save', cancelLabel = 'Cancel', onSubmit, wide = false, destructive = false }) {
   const host = document.getElementById('overlay');
+  if (!host) throw new Error('The dialog host is not available.');
+  const replacingOpenModal = Boolean(host.querySelector('.modal'));
+  if (!replacingOpenModal) {
+    modalReturnFocus = document.activeElement;
+    setModalBackgroundInert(true);
+  }
   host.innerHTML = `
     <div class="modal-backdrop" data-close-modal>
-      <section class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <section class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
         <div class="modal-head">
           <div><h2 id="modal-title">${escapeHTML(title)}</h2>${subtitle ? `<p>${escapeHTML(subtitle)}</p>` : ''}</div>
           <button class="icon-button" type="button" data-close-modal aria-label="Close">${icon('close')}</button>
@@ -83,19 +130,23 @@ export function openModal({ title, subtitle = '', content, submitLabel = 'Save',
   host.querySelectorAll('[data-close-modal]').forEach(el => el.addEventListener('click', event => {
     if (event.target === el || el.tagName === 'BUTTON') closeModal();
   }));
-  const first = host.querySelector('input:not([type="hidden"]),select,textarea,button');
-  first?.focus({ preventScroll: true });
-  document.addEventListener('keydown', escapeModal, { once: true });
-}
-
-function escapeModal(event) {
-  if (event.key === 'Escape') closeModal();
-  else document.addEventListener('keydown', escapeModal, { once: true });
+  document.removeEventListener('keydown', handleModalKeydown);
+  document.addEventListener('keydown', handleModalKeydown);
+  const focusable = [...host.querySelectorAll('a[href],button:not([disabled]),input:not([type="hidden"]):not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')]
+    .filter(element => !element.hidden && element.getAttribute('aria-hidden') !== 'true' && element.getClientRects().length > 0);
+  (focusable[0] || host.querySelector('.modal'))?.focus({ preventScroll: true });
 }
 
 export function closeModal() {
   const host = document.getElementById('overlay');
   if (host) host.innerHTML = '';
+  document.removeEventListener('keydown', handleModalKeydown);
+  setModalBackgroundInert(false);
+  const returnFocus = modalReturnFocus;
+  modalReturnFocus = null;
+  if (returnFocus?.isConnected && typeof returnFocus.focus === 'function') {
+    returnFocus.focus({ preventScroll: true });
+  }
 }
 
 export function field(label, name, value = '', type = 'text', options = {}) {

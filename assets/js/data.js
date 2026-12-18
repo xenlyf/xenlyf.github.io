@@ -1,5 +1,42 @@
-export const APP_VERSION = '3.3.4';
+export const APP_VERSION = '3.4.3';
 export const STORAGE_SCHEMA = 6;
+
+let formatPreferences = { dateFormat: 'system', timeFormat: 'system', weekStartsOn: 'monday' };
+
+/** Apply user display preferences to shared date/time and calendar helpers. */
+export function setFormatPreferences(settings = {}) {
+  formatPreferences = {
+    dateFormat: ['system', 'dmy', 'mdy', 'iso'].includes(settings.dateFormat) ? settings.dateFormat : 'system',
+    timeFormat: ['system', '12h', '24h'].includes(settings.timeFormat) ? settings.timeFormat : 'system',
+    weekStartsOn: settings.weekStartsOn === 'sunday' ? 'sunday' : 'monday',
+  };
+}
+
+function preferredDateLocale() {
+  if (formatPreferences.dateFormat === 'dmy') return 'en-GB';
+  if (formatPreferences.dateFormat === 'mdy') return 'en-US';
+  return undefined;
+}
+
+export function formatTime(value) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || ''));
+  if (!match) return String(value || '');
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return String(value);
+  const date = new Date(2000, 0, 1, hour, minute);
+  const options = { hour: 'numeric', minute: '2-digit' };
+  if (formatPreferences.timeFormat === '12h') options.hour12 = true;
+  if (formatPreferences.timeFormat === '24h') options.hour12 = false;
+  return new Intl.DateTimeFormat(undefined, options).format(date);
+}
+
+export function formatLiveTime(value = new Date()) {
+  const options = { hour: '2-digit', minute: '2-digit', second: '2-digit' };
+  if (formatPreferences.timeFormat === '12h') options.hour12 = true;
+  if (formatPreferences.timeFormat === '24h') options.hour12 = false;
+  return new Intl.DateTimeFormat(undefined, options).format(value);
+}
 
 export const LECTURE_COUNT_MODES = [
   { value: 'known', label: 'Known total' },
@@ -146,10 +183,25 @@ export function parseDate(value) {
 export function formatDate(value, options = { day: 'numeric', month: 'short' }) {
   const d = value instanceof Date ? value : parseDate(value);
   if (!d || Number.isNaN(d.getTime())) return 'Not set';
+  const year = String(d.getFullYear());
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  if (formatPreferences.dateFormat === 'iso') return `${year}-${month}-${day}`;
+  // Explicit numeric preferences are consistent across every date surface;
+  // option-specific month/year formatting remains available in System mode.
+  if (formatPreferences.dateFormat === 'dmy') return `${day}/${month}/${year}`;
+  if (formatPreferences.dateFormat === 'mdy') return `${month}/${day}/${year}`;
   return new Intl.DateTimeFormat(undefined, options).format(d);
 }
 
 export function formatLongDate(value = new Date()) {
+  if (formatPreferences.dateFormat === 'iso') {
+    const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'long' }).format(value);
+    return `${weekday} · ${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+  }
+  if (formatPreferences.dateFormat === 'dmy' || formatPreferences.dateFormat === 'mdy') {
+    return new Intl.DateTimeFormat(preferredDateLocale(), { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' }).format(value);
+  }
   return new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(value);
 }
 
@@ -176,10 +228,11 @@ export function sum(values, key = null) {
   return values.reduce((total, item) => total + Number(key ? item?.[key] : item || 0), 0);
 }
 
-export function startOfWeek(value = new Date()) {
+export function startOfWeek(value = new Date(), firstDay = formatPreferences.weekStartsOn) {
   const d = new Date(value.getFullYear(), value.getMonth(), value.getDate());
-  const day = (d.getDay() + 6) % 7;
-  d.setDate(d.getDate() - day);
+  const weekStartDay = firstDay === 'sunday' ? 0 : 1;
+  const offset = (d.getDay() - weekStartDay + 7) % 7;
+  d.setDate(d.getDate() - offset);
   return d;
 }
 
@@ -190,8 +243,8 @@ export function addDays(value, count) {
   return d;
 }
 
-export function weekDates(value = new Date()) {
-  const start = startOfWeek(value);
+export function weekDates(value = new Date(), firstDay = formatPreferences.weekStartsOn) {
+  const start = startOfWeek(value, firstDay);
   return Array.from({ length: 7 }, (_, i) => addDays(start, i));
 }
 
@@ -454,9 +507,83 @@ export function overdueReviews(state, date = todayKey()) {
     .sort((a, b) => dateKey(a.dueDate).localeCompare(dateKey(b.dueDate)) || String(b.learningDate || '').localeCompare(String(a.learningDate || '')));
 }
 
+/**
+ * Order missed tasks by the priority the student assigned, then by age.
+ * This is a transparent queue order, not an automatic decision to reschedule.
+ */
+export function prioritizeRecoveryTasks(tasks = []) {
+  const rank = { high: 0, medium: 1, low: 2 };
+  return [...tasks].sort((a, b) =>
+    (rank[a.priority] ?? 1) - (rank[b.priority] ?? 1) ||
+    dateKey(a.date).localeCompare(dateKey(b.date)) ||
+    String(a.title || '').localeCompare(String(b.title || ''))
+  );
+}
+
+/**
+ * Suggest the least-loaded date in a short recovery window. The comparison is
+ * explicit: fewest open commitments first, then fewer time-blocked minutes,
+ * then the earliest date. Open review records are counted only when they do not
+ * already have an active Planner task, avoiding double-counting linked reviews.
+ * The suggestion is advisory; the user still chooses and confirms the date.
+ */
+export function suggestRecoveryDate(state, excludeTaskId = '', fromDate = todayKey(), horizonDays = 7) {
+  const start = parseDate(fromDate);
+  if (!start) return null;
+  const span = Math.max(1, Math.min(14, Math.floor(Number(horizonDays) || 7)));
+  const linkedActiveReviewIds = new Set((state.tasks || [])
+    .filter(task => !task.done && !isTaskClosed(task) && task.reviewId)
+    .map(task => task.reviewId));
+  const candidates = [];
+  for (let offset = 0; offset < span; offset++) {
+    const date = todayKey(addDays(start, offset));
+    const tasks = (state.tasks || []).filter(task =>
+      task.id !== excludeTaskId && !task.done && !isTaskClosed(task) && dateKey(task.date) === date
+    );
+    const unplannedReviews = (state.reviews || []).filter(review =>
+      !review.completedAt && dateKey(review.dueDate) === date && !linkedActiveReviewIds.has(review.id)
+    );
+    const blockedMinutes = tasks.reduce((total, task) => total + taskDurationMinutes(task), 0);
+    candidates.push({
+      date,
+      taskCount: tasks.length,
+      unplannedReviewCount: unplannedReviews.length,
+      commitments: tasks.length + unplannedReviews.length,
+      blockedMinutes,
+    });
+  }
+  return candidates.sort((a, b) =>
+    a.commitments - b.commitments ||
+    a.blockedMinutes - b.blockedMinutes ||
+    a.date.localeCompare(b.date)
+  )[0] || null;
+}
+
 export function taskTimeConflict(candidate, tasks = [], ignoreId = '') {
   if (!candidate?.startTime || !candidate?.endTime || !candidate?.date) return null;
   return tasks.find(other => other.id !== ignoreId && !isTaskClosed(other) && other.date === candidate.date && other.startTime && other.endTime && candidate.startTime < other.endTime && candidate.endTime > other.startTime) || null;
+}
+
+/**
+ * Move every active Planner task linked to a deferred review together. If a
+ * moved time block collides with another open task, make it flexible and keep
+ * the reason in its notes instead of creating an overlap.
+ */
+export function rescheduleLinkedReviewTasks(tasks = [], reviewId = '', date = '') {
+  if (!reviewId || !parseDate(date)) return { movedCount: 0, flexibleCount: 0 };
+  const linked = tasks.filter(task => task.reviewId === reviewId && !task.done && !isTaskClosed(task));
+  let flexibleCount = 0;
+  for (const task of linked) {
+    const clash = taskTimeConflict({ date, startTime: task.startTime, endTime: task.endTime }, tasks, task.id);
+    task.date = date;
+    if (clash) {
+      task.startTime = '';
+      task.endTime = '';
+      task.notes = [task.notes, `Time block cleared when the linked review was moved because it overlapped “${clash.title}”.`].filter(Boolean).join('\n');
+      flexibleCount++;
+    }
+  }
+  return { movedCount: linked.length, flexibleCount };
 }
 
 
@@ -555,13 +682,138 @@ export function detachSubjectFromExams(subjectId, exams = [], testResults = []) 
   return { exams: nextExams, testResults: nextTestResults };
 }
 
+/**
+ * Preserve operational history when a learning record is intentionally deleted.
+ * Tasks, saved study sessions and a running timer remain useful records, but
+ * must not retain links to subjects, chapters, lectures or reviews that no
+ * longer exist. Deleting a lecture also disables its opt-in completion link.
+ */
+export function detachDeletedLearningLinks(state, {
+  subjectId = '', chapterIds = [], lectureIds = [], reviewIds = [],
+} = {}) {
+  const chapters = new Set(chapterIds);
+  const lectures = new Set(lectureIds);
+  const reviews = new Set(reviewIds);
+  const hasSubject = Boolean(subjectId);
+
+  for (const task of state.tasks || []) {
+    if (hasSubject && task.subjectId === subjectId) task.subjectId = '';
+    if (chapters.has(task.chapterId)) task.chapterId = '';
+    if (lectures.has(task.lectureId)) {
+      task.lectureId = '';
+      task.completeLinkedLecture = false;
+    }
+    if (reviews.has(task.reviewId)) task.reviewId = '';
+  }
+
+  for (const session of state.sessions || []) {
+    if (hasSubject && session.subjectId === subjectId) session.subjectId = '';
+    if (chapters.has(session.chapterId)) session.chapterId = '';
+    if (lectures.has(session.lectureId)) session.lectureId = '';
+  }
+
+  if (hasSubject && state.timer?.subjectId === subjectId) state.timer.subjectId = '';
+  if (chapters.has(state.timer?.chapterId)) state.timer.chapterId = '';
+  if (lectures.has(state.timer?.lectureId)) state.timer.lectureId = '';
+
+  state.learningResources = (state.learningResources || []).filter(resource =>
+    !(hasSubject && resource.subjectId === subjectId) &&
+    !chapters.has(resource.chapterId) &&
+    !lectures.has(resource.lectureId)
+  );
+  return state;
+}
+
+/** Search saved workspace records without touching or mutating state. */
+export function searchWorkspaceRecords(state = {}, query = '', limit = 30) {
+  const q = String(query || '').trim().toLocaleLowerCase();
+  if (!q) return [];
+  const results = [];
+  // `detail` may be a formatter. Keep it lazy so date/number localization is
+  // performed only for the limited results shown, not every record scanned.
+  // Raw dates, categories and linked names are supplied in `haystack` so those
+  // useful metadata fields remain searchable without eager formatting.
+  const add = (type, name, detail, action, haystack = '') => {
+    const label = String(name || '').trim();
+    if (!label) return;
+    const staticDetail = typeof detail === 'function' ? '' : String(detail || '');
+    const searchable = `${type} ${label} ${staticDetail} ${haystack || ''}`.toLocaleLowerCase();
+    if (!searchable.includes(q)) return;
+    results.push({ type, name: label, detail, action, rank: label.toLocaleLowerCase().startsWith(q) ? 0 : 1 });
+  };
+  const subjects = Array.isArray(state.subjects) ? state.subjects : [];
+  const chapters = Array.isArray(state.chapters) ? state.chapters : [];
+  const lectures = Array.isArray(state.lectures) ? state.lectures : [];
+  const subjectById = new Map(subjects.map(item => [item.id, item]));
+  const chapterById = new Map(chapters.map(item => [item.id, item]));
+  const lectureById = new Map(lectures.map(item => [item.id, item]));
+  subjects.forEach(item => add('Subject', item.name, 'Learning', `search-subject:${item.id}`, item.description));
+  (state.academicStages || []).forEach(item => add('Academic stage', item.name, 'Learning structure', `search-stage:${item.id}`));
+  chapters.forEach(item => {
+    const subjectName = subjectById.get(item.subjectId)?.name || 'Learning';
+    add('Chapter', item.name, subjectName, `search-learning:${item.id}`, `${subjectName} ${item.notes || ''}`);
+  });
+  lectures.forEach(item => {
+    const ch = chapterById.get(item.chapterId);
+    const location = [subjectById.get(ch?.subjectId)?.name, ch?.name].filter(Boolean).join(' · ') || 'Learning';
+    add('Lecture', item.title, location, `search-lecture:${item.id}`, `${location} ${item.notes || ''}`);
+  });
+  (state.learningResources || []).forEach(item => add('Resource', item.title, item.type || 'Learning resource', `search-learning-resource:${item.id}`, `${item.type || ''} ${item.notes || ''} ${item.url || ''}`));
+  (state.tasks || []).forEach(item => add('Task', item.title, () => `${item.date ? formatDate(item.date) : ''} · ${item.category || 'Planner'}`, `search-task:${item.id}`, `${item.date || ''} ${item.category || ''} ${item.notes || ''}`));
+  (state.exams || []).forEach(item => add('Exam', item.name, () => item.date ? `Exam · ${formatDate(item.date)}` : 'Exam', `search-exam:${item.id}`, `${item.date || ''} ${item.notes || ''}`));
+  (state.goals || []).forEach(item => add('Goal', item.title, 'Command centre', `search-goal:${item.id}`, item.description));
+  (state.weeklyGoals || []).forEach(item => add('Weekly outcome', item.title, () => `Planner · week ${item.weekStart ? formatDate(item.weekStart) : ''}`, `search-weekly-goal:${item.id}`, `${item.weekStart || ''} ${item.description || ''}`));
+  (state.habits || []).forEach(item => add('Routine', item.name, 'Ritual & vision', `search-habit:${item.id}`, item.cadence));
+  (state.vision || []).forEach(item => add('Vision', item.title, 'Ritual & vision', `search-vision:${item.id}`, item.description));
+  (state.reviews || []).forEach(item => {
+    const lecture = lectureById.get(item.lectureId);
+    const label = lecture?.title || item.reason || 'Review record';
+    add('Review', label, () => `Reviews · ${item.completedAt ? `completed ${formatDate(item.completedAt)}` : `due ${item.dueDate ? formatDate(item.dueDate) : 'date not set'}`}`, `search-review:${item.id}`, `${item.dueDate || ''} ${item.completedAt || ''} ${item.reason || ''} ${item.notes || ''} ${item.quality || ''}`);
+  });
+  (state.recalls || []).forEach(item => {
+    const lecture = lectureById.get(item.lectureId);
+    add('Recall', lecture?.title || 'Recall record', () => `Learning · ${item.date ? formatDate(item.date) : ''} · ${item.quality || 'quality not set'}`, `search-recall:${item.id}`, `${item.date || ''} ${item.quality || ''} ${item.remembered || ''} ${item.forgotten || ''} ${item.nextNote || ''}`);
+  });
+  (state.practices || []).forEach(item => {
+    const chapter = chapterById.get(item.chapterId);
+    const lecture = lectureById.get(item.lectureId);
+    const subject = subjectById.get(item.subjectId || chapter?.subjectId);
+    const context = `Learning · ${subject?.name || 'Subject not assigned'}${chapter?.name ? ` · ${chapter.name}` : ''}`;
+    add('Practice', item.setName || 'Question practice', () => `${context} · ${item.date ? formatDate(item.date) : ''}`, `search-practice:${item.id}`, `${context} ${item.date || ''} ${item.source || ''} ${item.mistakeCategory || ''} ${item.mistakeNotes || ''} ${item.correction || ''} ${lecture?.title || ''} ${item.notes || ''}`);
+  });
+  (state.sessions || []).forEach(item => {
+    const subject = subjectById.get(item.subjectId);
+    const chapter = chapterById.get(item.chapterId);
+    const lecture = lectureById.get(item.lectureId);
+    const label = item.taskTitle || `${item.activity || 'General'} study session`;
+    const context = `${subject?.name || 'Unassigned'} ${chapter?.name || ''} ${lecture?.title || ''} ${item.activity || ''}`;
+    const duration = Math.max(0, Math.round(Number(item.durationMs || 0) / 60000));
+    add('Study session', label, () => `Study time · ${item.date ? formatDate(item.date) : ''} · ${subject?.name || 'Unassigned'} · ${duration} min`, `search-session:${item.id}`, `${item.date || ''} ${context} ${duration} ${item.notes || ''}`);
+  });
+  (state.testResults || []).forEach(item => {
+    const exam = (state.exams || []).find(record => record.id === item.examId);
+    const subject = subjectById.get(item.subjectId);
+    const examName = exam?.name || 'Exam';
+    const subjectName = subject?.name || 'Subject not assigned';
+    add('Practice test', item.name || exam?.name || 'Practice test result', () => `Learning · ${examName} · ${subjectName} · ${item.date ? formatDate(item.date) : ''} · ${Number.isFinite(Number(item.percentage)) ? `${item.percentage}%` : 'score not set'}`, `search-test-result:${item.id}`, `${examName} ${subjectName} ${item.date || ''} ${item.percentage ?? ''} ${item.notes || ''} ${item.improvements || ''}`);
+  });
+  (state.reflections || []).forEach(item => add('Daily reflection', item.date || 'Daily reflection', () => `Ritual · ${item.date ? formatDate(item.date) : ''}`, `search-reflection:${item.id}`, `${item.date || ''} ${item.purpose || ''} ${item.intention || ''} ${item.priority1 || ''} ${item.priority2 || ''} ${item.priority3 || ''} ${item.evening || ''} ${item.lesson || ''} ${item.improvement || ''}`));
+  (state.observations || []).forEach(item => add('Data drop', item.what || 'Observation', () => `Problem solving · ${item.date ? formatDate(item.date) : ''}`, `search-observation:${item.id}`, `${item.date || ''} ${item.category || ''} ${item.context || ''} ${item.trigger || ''} ${item.response || ''} ${item.effect || ''}`));
+  (state.problems || []).forEach(item => add('Investigation', item.title || item.problem || 'Problem investigation', 'Problem solving', `search-problem:${item.id}`, `${item.nature || ''} ${item.impact || ''} ${item.control || ''} ${item.wrongBehavior || ''} ${item.trigger || ''} ${item.dailyPattern || ''} ${item.root || ''} ${item.similarities || ''} ${item.avoidTrigger || ''} ${item.whenStarts || ''} ${item.longTermCost || ''} ${item.alternative || ''} ${item.benefit || ''} ${item.whatControl || ''} ${item.strategy || ''} ${item.nextStep || ''} ${item.solutionLongTerm || ''} ${item.solutionTomorrow || ''} ${item.solutionSatisfaction || ''}`));
+  const resultLimit = Math.max(1, Math.min(100, Number(limit) || 30));
+  return results
+    .sort((a, b) => a.rank - b.rank || a.type.localeCompare(b.type) || a.name.localeCompare(b.name))
+    .slice(0, resultLimit)
+    .map(({ rank, ...item }) => ({ ...item, detail: typeof item.detail === 'function' ? item.detail() : String(item.detail || '') }));
+}
+
 export function defaultState() {
   return {
     schema: STORAGE_SCHEMA,
     version: APP_VERSION,
     profile: { name: '', focus: '', startOfWeek: 'monday' },
-    settings: { theme: 'system', reminders: false, reminderLeadMinutes: 10, remindedTasks: [], compact: false, showWeekends: true, reviewDailyCapacity: 22 },
-    academicStages: [], subjects: [], chapters: [], lectures: [], recalls: [], practices: [], reviews: [],
+    settings: { theme: 'system', reminders: false, reviewNotifications: false, reviewNoticeDate: '', reminderLeadMinutes: 10, remindedTasks: [], compact: false, showWeekends: true, reviewDailyCapacity: 22, dateFormat: 'system', timeFormat: 'system', weekStartsOn: 'monday', dailyStudyGoalMinutes: 0, weeklyStudyGoalMinutes: 0 },
+    academicStages: [], subjects: [], chapters: [], lectures: [], learningResources: [], recalls: [], practices: [], reviews: [],
     exams: [], testResults: [], chapterExamMappings: [], sessions: [], tasks: [], weeklyGoals: [], goals: [], reflections: [],
     vision: [], habits: [], habitLogs: [], observations: [], problems: [],
     principleLogs: [], timer: { running: false, startedAt: null, elapsedBeforeStart: 0, subjectId: '', chapterId: '', lectureId: '', taskId: '', taskTitle: '', activity: 'general' },
@@ -611,7 +863,12 @@ export function normaliseState(input) {
     return { ...stage, id: stage.id, name, order: Number.isFinite(Number(stage.order)) ? Number(stage.order) : index };
   });
   const allowedStages = new Set([...stageIds, 'unassigned']);
+  const subjectIds = new Set(base.subjects.map(subject => subject.id));
+  const suppliedChapterById = new Map(base.chapters.map(chapter => [chapter.id, chapter]));
   base.chapters = base.chapters.map(chapter => {
+    if (typeof chapter.subjectId !== 'string' || !subjectIds.has(chapter.subjectId)) {
+      throw new Error('Every chapter must belong to an existing subject. Restore the subject before importing this chapter.');
+    }
     const academicStage = chapter.academicStage || 'unassigned';
     if (!allowedStages.has(academicStage)) throw new Error('Invalid academic stage on chapter. Add or restore this stage before importing the chapter.');
     const suppliedMode = chapter.lectureCountMode;
@@ -627,11 +884,79 @@ export function normaliseState(input) {
     const lastKnownTotal = Number.isInteger(rawLastKnown) && rawLastKnown > 0
       ? rawLastKnown
       : Number.isInteger(rawTotal) && rawTotal > 0 ? rawTotal : null;
+    const prerequisiteIds = Array.isArray(chapter.prerequisiteIds) ? [...new Set(chapter.prerequisiteIds)] : [];
+    if (chapter.prerequisiteIds !== undefined && !Array.isArray(chapter.prerequisiteIds)) {
+      throw new Error('Invalid prerequisite list on chapter.');
+    }
+    if (prerequisiteIds.some(id => typeof id !== 'string' || id === chapter.id || suppliedChapterById.get(id)?.subjectId !== chapter.subjectId)) {
+      throw new Error('Chapter prerequisites must reference different existing chapters in the same subject.');
+    }
     if (lectureCountMode === 'known') {
       if (!Number.isInteger(rawTotal) || rawTotal < 1) throw new Error('A known lecture total must be a positive whole number.');
-      return { ...chapter, academicStage, lectureCountMode, totalLectures: rawTotal, lastKnownTotal: rawTotal };
+      return { ...chapter, academicStage, lectureCountMode, totalLectures: rawTotal, lastKnownTotal: rawTotal, prerequisiteIds };
     }
-    return { ...chapter, academicStage, lectureCountMode, totalLectures: null, lastKnownTotal };
+    return { ...chapter, academicStage, lectureCountMode, totalLectures: null, lastKnownTotal, prerequisiteIds };
+  });
+  const chapterIds = new Set(base.chapters.map(chapter => chapter.id));
+  const chapterById = new Map(base.chapters.map(chapter => [chapter.id, chapter]));
+  const prerequisiteVisiting = new Set();
+  const prerequisiteVisited = new Set();
+  const visitPrerequisites = chapterId => {
+    if (prerequisiteVisiting.has(chapterId)) throw new Error('Chapter prerequisites cannot contain circular dependencies.');
+    if (prerequisiteVisited.has(chapterId)) return;
+    prerequisiteVisiting.add(chapterId);
+    for (const prerequisiteId of chapterById.get(chapterId)?.prerequisiteIds || []) visitPrerequisites(prerequisiteId);
+    prerequisiteVisiting.delete(chapterId);
+    prerequisiteVisited.add(chapterId);
+  };
+  for (const chapter of base.chapters) visitPrerequisites(chapter.id);
+  base.lectures = base.lectures.map(lecture => {
+    if (typeof lecture.chapterId !== 'string' || !chapterIds.has(lecture.chapterId)) {
+      throw new Error('Every lecture must belong to an existing chapter. Restore the chapter before importing this lecture.');
+    }
+    if (typeof lecture.title !== 'string' || !lecture.title.trim()) throw new Error('Every lecture must have a title.');
+    const status = ['planned', 'completed'].includes(lecture.status) ? lecture.status : (lecture.completedAt ? 'completed' : 'planned');
+    return { ...lecture, status };
+  });
+  const validResourceTypes = ['article', 'video', 'pdf', 'course', 'other'];
+  const lectureByIdForResources = new Map(base.lectures.map(lecture => [lecture.id, lecture]));
+  base.learningResources = base.learningResources.map(resource => {
+    const subjectId = resource.subjectId;
+    const chapterId = resource.chapterId || '';
+    const lectureId = resource.lectureId || '';
+    if (typeof subjectId !== 'string' || !subjectIds.has(subjectId)) {
+      throw new Error('Every learning resource must belong to an existing subject.');
+    }
+    if (chapterId && (!chapterById.has(chapterId) || chapterById.get(chapterId).subjectId !== subjectId)) {
+      throw new Error('Learning resource chapter must belong to its selected subject.');
+    }
+    if (lectureId) {
+      const linkedLecture = lectureByIdForResources.get(lectureId);
+      if (!linkedLecture || (chapterId && linkedLecture.chapterId !== chapterId) || chapterById.get(linkedLecture.chapterId)?.subjectId !== subjectId) {
+        throw new Error('Learning resource lecture must belong to its selected subject and chapter.');
+      }
+    }
+    const title = String(resource.title || '').trim().slice(0, 160);
+    if (!title) throw new Error('Every learning resource must have a title.');
+    let url;
+    try {
+      const parsed = new URL(String(resource.url || ''));
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported protocol');
+      url = parsed.href;
+    } catch {
+      throw new Error('Learning resources must use a valid HTTP or HTTPS URL.');
+    }
+    return {
+      ...resource,
+      subjectId,
+      chapterId,
+      lectureId,
+      title,
+      url,
+      type: validResourceTypes.includes(resource.type) ? resource.type : 'other',
+      notes: String(resource.notes || '').slice(0, 2000),
+      createdAt: resource.createdAt || new Date().toISOString(),
+    };
   });
   // Migrate legacy single-subject exams to the multi-subject model. Keep subjectId
   // as a first-subject compatibility alias so older backups remain readable.
@@ -645,7 +970,10 @@ export function normaliseState(input) {
         throw new Error('Invalid subject ID on exam record.');
       }
     }
-    const subjectIds = [...new Set(rawIds)];
+    const examSubjectIds = [...new Set(rawIds)];
+    if (!examSubjectIds.length || examSubjectIds.some(id => !subjectIds.has(id))) {
+      throw new Error('Every examination must include at least one existing subject. Restore the subject before importing this exam.');
+    }
     const rawCoverage = exam.subjectCoverage ?? {};
     if (!rawCoverage || typeof rawCoverage !== 'object' || Array.isArray(rawCoverage)) {
       throw new Error('Invalid subject coverage on exam record.');
@@ -657,7 +985,7 @@ export function normaliseState(input) {
       }
       subjectCoverage[id] = value === '' ? null : value === null ? null : Number(value);
     }
-    return { ...exam, subjectIds, subjectId: subjectIds[0] || '', subjectCoverage };
+    return { ...exam, subjectIds: examSubjectIds, subjectId: examSubjectIds[0] || '', subjectCoverage };
   });
   const examsById = new Map(base.exams.map(exam => [exam.id, exam]));
   base.testResults = base.testResults.map(test => {
@@ -665,16 +993,17 @@ export function normaliseState(input) {
     if (subjectId && (typeof subjectId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(subjectId))) {
       throw new Error('Invalid subject ID on practice-test record.');
     }
-    if (!subjectId) {
-      const linkedExam = examsById.get(test.examId);
-      const linkedSubjects = linkedExam ? examSubjectIds(linkedExam) : [];
-      if (linkedSubjects.length === 1) subjectId = linkedSubjects[0];
+    const linkedExam = examsById.get(test.examId);
+    if (!linkedExam) throw new Error('Every practice-test result must reference an existing examination.');
+    const linkedSubjects = examSubjectIds(linkedExam);
+    if (!subjectId && linkedSubjects.length === 1) subjectId = linkedSubjects[0];
+    if (subjectId && (!subjectIds.has(subjectId) || !linkedSubjects.includes(subjectId))) {
+      throw new Error('Practice-test results must reference a subject included in their examination.');
     }
     return { ...test, subjectId };
   });
   // Cross-exam syllabus mapping: one canonical chapter can be linked to many
   // exams, with independent exam-specific coverage and notes for each link.
-  const chapterById = new Map(base.chapters.map(chapter => [chapter.id, chapter]));
   const mappingPairs = new Set();
   base.chapterExamMappings = base.chapterExamMappings.map(mapping => {
     const chapterId = mapping.chapterId;
@@ -706,8 +1035,8 @@ export function normaliseState(input) {
   const rawMatrixFilters = input.ui?.matrixFilters && typeof input.ui.matrixFilters === 'object' && !Array.isArray(input.ui.matrixFilters) ? input.ui.matrixFilters : {};
   const validMatrixModes = ['exam', 'chapter', 'compare'];
   const validMappingStatuses = ['all', 'mapped', 'unmapped', 'in-progress', 'complete'];
-  base.ui.onboardingDismissed = Boolean(base.ui.onboardingDismissed);
-  base.ui.onboardingStarted = Boolean(base.ui.onboardingStarted);
+  base.ui.onboardingDismissed = base.ui.onboardingDismissed === true;
+  base.ui.onboardingStarted = base.ui.onboardingStarted === true;
   base.ui.onboardingStep = Math.max(0, Math.min(5, Math.floor(Number(base.ui.onboardingStep) || 0)));
   base.ui.matrixFilters = {
     ...base.ui.matrixFilters,
@@ -724,25 +1053,212 @@ export function normaliseState(input) {
   base.settings.reviewDailyCapacity = Math.max(5, Math.min(60, Number(base.settings.reviewDailyCapacity) || 22));
   base.settings.reminderLeadMinutes = reminderLeadMinutes(base.settings);
   base.settings.remindedTasks = Array.isArray(base.settings.remindedTasks) ? base.settings.remindedTasks.filter(k => typeof k === 'string').slice(-200) : [];
+  base.settings.dateFormat = ['system', 'dmy', 'mdy', 'iso'].includes(base.settings.dateFormat) ? base.settings.dateFormat : 'system';
+  base.settings.timeFormat = ['system', '12h', '24h'].includes(base.settings.timeFormat) ? base.settings.timeFormat : 'system';
+  base.settings.weekStartsOn = base.settings.weekStartsOn === 'sunday' ? 'sunday' : 'monday';
+  const boundedMinutes = (value, max) => {
+    if (value === '' || value === null || value === undefined) return 0;
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.max(0, Math.min(max, Math.round(number))) : 0;
+  };
+  base.settings.dailyStudyGoalMinutes = boundedMinutes(base.settings.dailyStudyGoalMinutes, 1440);
+  base.settings.weeklyStudyGoalMinutes = boundedMinutes(base.settings.weeklyStudyGoalMinutes, 10080);
+  base.settings.reminders = base.settings.reminders === true;
+  base.settings.reviewNotifications = base.settings.reviewNotifications === true;
+  base.settings.reviewNoticeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(base.settings.reviewNoticeDate || '')) ? base.settings.reviewNoticeDate : '';
   const validReviewIds = new Set(base.reviews.map(review => review.id));
+  const subjectById = new Map(base.subjects.map(item => [item.id, item]));
+  const lectureById = new Map(base.lectures.map(item => [item.id, item]));
   base.tasks = base.tasks.map(task => {
     const legacy = task.recurring && task.recurring !== 'none' ? task.recurring : 'none';
     const rawRule = task.recurrence || { frequency: legacy, interval: 1, weekdays: [], until: '', maxOccurrences: 0, occurrenceNumber: 1 };
     const frequency = ['none','daily','weekly','weekdays','custom','monthly'].includes(rawRule.frequency) ? rawRule.frequency : 'none';
-    return { ...task, completeLinkedLecture: task.completeLinkedLecture === true, reviewId: validReviewIds.has(task.reviewId) ? task.reviewId : '', startTime: task.startTime || '', endTime: task.endTime || '', recurrence: { frequency, interval: Math.max(1, Math.min(52, Number(rawRule.interval) || 1)), weekdays: Array.isArray(rawRule.weekdays) ? rawRule.weekdays.map(Number).filter(day => Number.isInteger(day) && day >= 0 && day <= 6) : [], until: rawRule.until || '', maxOccurrences: Math.max(0, Number(rawRule.maxOccurrences) || 0), occurrenceNumber: Math.max(1, Number(rawRule.occurrenceNumber) || 1), anchorDay: Math.max(1, Math.min(31, Number(rawRule.anchorDay) || parseDate(task.date)?.getDate() || 1)) }, recurring: frequency };
+    let subjectId = subjectById.has(task.subjectId) ? task.subjectId : '';
+    let chapterId = chapterById.has(task.chapterId) ? task.chapterId : '';
+    let lectureId = lectureById.has(task.lectureId) ? task.lectureId : '';
+    const linkedChapter = chapterById.get(chapterId);
+    if (linkedChapter) subjectId = linkedChapter.subjectId;
+    const linkedLecture = lectureById.get(lectureId);
+    if (linkedLecture) {
+      if (chapterId && chapterId !== linkedLecture.chapterId) lectureId = '';
+      else {
+        chapterId = linkedLecture.chapterId;
+        subjectId = chapterById.get(chapterId)?.subjectId || subjectId;
+      }
+    }
+    return { ...task, subjectId, chapterId, lectureId,
+      completeLinkedLecture: Boolean(task.completeLinkedLecture === true && lectureId),
+      reviewId: validReviewIds.has(task.reviewId) ? task.reviewId : '',
+      startTime: typeof task.startTime === 'string' ? task.startTime : '',
+      endTime: typeof task.endTime === 'string' ? task.endTime : '',
+      recurrence: { frequency, interval: Math.max(1, Math.min(52, Number(rawRule.interval) || 1)), weekdays: Array.isArray(rawRule.weekdays) ? rawRule.weekdays.map(Number).filter(day => Number.isInteger(day) && day >= 0 && day <= 6) : [], until: typeof rawRule.until === 'string' ? rawRule.until : '', maxOccurrences: Math.max(0, Number(rawRule.maxOccurrences) || 0), occurrenceNumber: Math.max(1, Number(rawRule.occurrenceNumber) || 1), anchorDay: Math.max(1, Math.min(31, Number(rawRule.anchorDay) || parseDate(task.date)?.getDate() || 1)) }, recurring: frequency };
+  });
+  base.sessions = base.sessions.map(session => {
+    let subjectId = subjectById.has(session.subjectId) ? session.subjectId : '';
+    let chapterId = chapterById.has(session.chapterId) ? session.chapterId : '';
+    let lectureId = lectureById.has(session.lectureId) ? session.lectureId : '';
+    if (chapterId) subjectId = chapterById.get(chapterId).subjectId;
+    if (lectureId) {
+      const linkedLecture = lectureById.get(lectureId);
+      if (chapterId && chapterId !== linkedLecture.chapterId) lectureId = '';
+      else { chapterId = linkedLecture.chapterId; subjectId = chapterById.get(chapterId)?.subjectId || subjectId; }
+    }
+    return { ...session, subjectId, chapterId, lectureId };
   });
   const lectureDates = new Map(base.lectures.map(item => [item.id, item.completedAt || dateKey(item.createdAt) || todayKey()]));
   base.reviews = base.reviews.map(review => ({ ...review, phase: review.phase || 'legacy', learningDate: review.learningDate || lectureDates.get(review.lectureId) || dateKey(review.createdAt) || dateKey(review.dueDate), targetDate: review.targetDate || review.dueDate, intervalDays: Math.max(0, Number(review.intervalDays) || 0) }));
   if (!['system','light','dark','dracula','catppuccin','amoled'].includes(base.settings.theme)) base.settings.theme = 'system';
+  base.settings.compact = base.settings.compact === true;
+  base.settings.showWeekends = base.settings.showWeekends !== false;
+  for (const key of ['name', 'focus', 'purpose', 'messUpScript']) {
+    base.profile[key] = typeof base.profile[key] === 'string' ? base.profile[key].slice(0, key === 'messUpScript' ? 5000 : 500) : '';
+  }
   base.timer.taskId = typeof base.timer.taskId === 'string' ? base.timer.taskId : '';
-  base.timer.taskTitle = typeof base.timer.taskTitle === 'string' ? base.timer.taskTitle : '';
+  base.timer.taskTitle = typeof base.timer.taskTitle === 'string' ? base.timer.taskTitle.slice(0, 300) : '';
+  base.timer.subjectId = subjectById.has(base.timer.subjectId) ? base.timer.subjectId : '';
+  base.timer.chapterId = chapterById.has(base.timer.chapterId) ? base.timer.chapterId : '';
+  base.timer.lectureId = lectureById.has(base.timer.lectureId) ? base.timer.lectureId : '';
+  if (base.timer.chapterId) base.timer.subjectId = chapterById.get(base.timer.chapterId).subjectId;
+  if (base.timer.lectureId) {
+    const linkedLecture = lectureById.get(base.timer.lectureId);
+    if (base.timer.chapterId && base.timer.chapterId !== linkedLecture.chapterId) base.timer.lectureId = '';
+    else { base.timer.chapterId = linkedLecture.chapterId; base.timer.subjectId = chapterById.get(linkedLecture.chapterId)?.subjectId || base.timer.subjectId; }
+  }
+  const validActivities = ['lecture', 'recall', 'homework', 'extra', 'revision', 'general'];
+  if (!validActivities.includes(base.timer.activity)) base.timer.activity = 'general';
+  base.timer.elapsedBeforeStart = Math.max(0, Number(base.timer.elapsedBeforeStart) || 0);
+  base.timer.elapsedAtDayStart = Math.max(0, Number(base.timer.elapsedAtDayStart) || 0);
+  if (typeof base.timer.startedAt !== 'number' || !Number.isFinite(base.timer.startedAt)) base.timer.startedAt = null;
+  base.timer.startedDate = typeof base.timer.startedDate === 'string' ? base.timer.startedDate : '';
   if (typeof base.timer.running !== 'boolean') base.timer.running = false;
-  if (base.timer.running && (!Number.isFinite(Number(base.timer.startedAt)) || !Number.isFinite(Number(base.timer.elapsedBeforeStart || 0)))) {
+  if (base.timer.running && (base.timer.startedAt === null || !Number.isFinite(base.timer.elapsedBeforeStart))) {
     base.timer.running = false; base.timer.startedAt = null; base.timer.elapsedBeforeStart = 0;
   }
   base.schema = STORAGE_SCHEMA;
   base.version = APP_VERSION;
   return base;
+}
+
+/**
+ * Subject-specific study guidance is a starting method, not a fixed curriculum.
+ * Unrecognised subjects deliberately receive a general method instead of being
+ * forced into a science/humanities template.
+ */
+export function subjectStudyMethod(subjectName = '') {
+  const name = String(subjectName).toLocaleLowerCase();
+  if (/mathematics|maths|math\b/.test(name)) return {
+    title: 'Mathematics · understand, reproduce, solve',
+    steps: ['Check the prerequisite definitions and algebra.', 'Study one worked example and explain why each step is valid.', 'Cover the solution, reproduce it, then solve varied questions independently.'],
+    check: 'Can you choose and justify a method on an unfamiliar question?',
+  };
+  if (/physics/.test(name)) return {
+    title: 'Physics · model, derive, apply',
+    steps: ['Draw the situation and label quantities, directions and units.', 'State the governing principle and assumptions before substituting values.', 'Solve, check dimensions and limiting cases, then explain the physical result.'],
+    check: 'Can you explain why the model applies, not only reproduce the formula?',
+  };
+  if (/chemistry/.test(name)) return {
+    title: 'Chemistry · use the right mode for the branch',
+    steps: ['Physical: connect concepts and equations, then practise calculations.', 'Inorganic: compare trends and structures, then retrieve facts precisely.', 'Organic: trace electron movement, reagents and conditions; explain the mechanism.'],
+    check: 'Can you explain the reason behind a trend, calculation or reaction pathway?',
+  };
+  if (/biology/.test(name)) return {
+    title: 'Biology · retrieve, explain, visualise',
+    steps: ['Understand a process before memorising terminology.', 'Recreate diagrams, labels and sequences from memory.', 'Compare similar structures and explain why distractor answers are wrong.'],
+    check: 'Can you reconstruct and explain the process without looking at the notes?',
+  };
+  if (/english|literature|language/.test(name)) return {
+    title: 'English · interpret, support, produce',
+    steps: ['Identify the claim, evidence, tone and implication in a text.', 'Learn vocabulary in context and practise grammar in complete sentences.', 'Write regularly, support interpretations with textual evidence, then revise errors.'],
+    check: 'Can you support your interpretation with evidence and communicate it clearly?',
+  };
+  return {
+    title: 'General · understand, retrieve, apply',
+    steps: ['Preview the learning objective and identify what you already know.', 'Study a short section, then explain it without looking at the source.', 'Apply the idea in a task or question and record what remains unclear.'],
+    check: 'Can you explain the idea and use it in a new example?',
+  };
+}
+
+/**
+ * A chapter is considered complete for prerequisite purposes only when all
+ * recorded lectures are complete. For Known totals, the planned total must also
+ * be met. Unknown/Flexible chapters require at least one lecture record; the
+ * app never treats an empty chapter as proven complete.
+ */
+export function chapterPrerequisiteStatus(state, chapterId) {
+  const chapter = (state.chapters || []).find(item => item.id === chapterId);
+  if (!chapter) return { ready: false, prerequisites: [], blockedBy: [], complete: false };
+  const prerequisites = (chapter.prerequisiteIds || []).map(id => (state.chapters || []).find(item => item.id === id)).filter(Boolean);
+  const completion = prerequisite => {
+    const lectures = (state.lectures || []).filter(item => item.chapterId === prerequisite.id);
+    const completed = lectures.filter(item => item.status === 'completed').length;
+    const mode = chapterLectureCountMode(prerequisite);
+    const complete = mode === 'known'
+      ? completed >= Number(prerequisite.totalLectures || 0)
+      : lectures.length > 0 && completed === lectures.length;
+    return { id: prerequisite.id, name: prerequisite.name, complete, completed, recorded: lectures.length, mode, total: mode === 'known' ? Number(prerequisite.totalLectures || 0) : null };
+  };
+  const details = prerequisites.map(completion);
+  const blockedBy = details.filter(item => !item.complete);
+  const ownLectures = (state.lectures || []).filter(item => item.chapterId === chapterId);
+  const ownCompleted = ownLectures.filter(item => item.status === 'completed').length;
+  const ownComplete = chapterLectureCountMode(chapter) === 'known'
+    ? ownCompleted >= Number(chapter.totalLectures || 0)
+    : ownLectures.length > 0 && ownCompleted === ownLectures.length;
+  return { ready: blockedBy.length === 0, prerequisites: details, blockedBy, complete: ownComplete, completed: ownCompleted, recorded: ownLectures.length };
+}
+
+const RECALL_SCORE = { again: 0, difficult: 0, forgotten: 0, hard: 1, partial: 1, good: 2, strong: 2, recalled: 2, easy: 3 };
+const MISTAKE_LABEL = { concept: 'conceptual', calculation: 'calculation', formula: 'formula/fact', method: 'method', misread: 'misread', careless: 'careless', time: 'time-pressure', other: 'other' };
+
+/**
+ * Build transparent, rule-based evidence for each chapter. Thresholds are
+ * intentionally conservative: low accuracy needs >=5 attempts, repeated error
+ * categories need >=2 records, and recall weakness needs >=2 recent ratings.
+ */
+export function chapterLearningEvidence(state, chapterId, date = todayKey()) {
+  const lectureIds = new Set((state.lectures || []).filter(item => item.chapterId === chapterId).map(item => item.id));
+  const practices = (state.practices || []).filter(item => item.chapterId === chapterId || lectureIds.has(item.lectureId));
+  const attempted = practices.reduce((total, item) => total + Math.max(0, Number(item.attempted) || 0), 0);
+  const solved = practices.reduce((total, item) => total + Math.max(0, Number(item.solved) || 0), 0);
+  const accuracy = attempted ? Math.round(solved / attempted * 100) : null;
+  const mistakes = new Map();
+  practices.filter(item => item.mistakeCategory).forEach(item => mistakes.set(item.mistakeCategory, (mistakes.get(item.mistakeCategory) || 0) + 1));
+  const repeatedMistakes = [...mistakes.entries()].filter(([, count]) => count >= 2).sort((a, b) => b[1] - a[1]);
+  const recalls = (state.recalls || []).filter(item => lectureIds.has(item.lectureId)).slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 5);
+  const scoredRecalls = recalls.map(item => RECALL_SCORE[normalizeReviewQuality(item.quality)] ?? 1);
+  const averageRecall = scoredRecalls.length ? scoredRecalls.reduce((total, score) => total + score, 0) / scoredRecalls.length : null;
+  const weakRecall = scoredRecalls.length >= 2 && averageRecall <= 1;
+  const overdueCount = (state.reviews || []).filter(item => lectureIds.has(item.lectureId) && !item.completedAt && dateKey(item.dueDate) < date).length;
+  const dueTodayCount = (state.reviews || []).filter(item => lectureIds.has(item.lectureId) && !item.completedAt && dateKey(item.dueDate) === date).length;
+  const lectureMemories = (state.lectures || []).filter(item => lectureIds.has(item.id) && item.memoryState && Number(item.memoryState.repetitions) >= 2);
+  const averageDifficulty = lectureMemories.length
+    ? lectureMemories.reduce((total, item) => total + Math.max(1, Math.min(10, Number(item.memoryState.difficulty) || 5)), 0) / lectureMemories.length
+    : null;
+  const evidence = [];
+  if (attempted >= 5 && accuracy <= 60) evidence.push(`Recorded question accuracy is ${accuracy}% across ${attempted} attempts.`);
+  repeatedMistakes.forEach(([category, count]) => evidence.push(`${MISTAKE_LABEL[category] || category} errors appear in ${count} practice records.`));
+  if (weakRecall) evidence.push(`Recent recall ratings average ${averageRecall.toFixed(1)}/3 across ${scoredRecalls.length} sessions (Again = 0, Easy = 3).`);
+  return {
+    chapterId, attempted, solved, accuracy, practiceRecords: practices.length,
+    mistakeCounts: Object.fromEntries(mistakes), repeatedMistakes,
+    recallCount: recalls.length, averageRecall, weakRecall,
+    overdueCount, dueTodayCount, averageDifficulty, evidence,
+    weak: evidence.length > 0,
+  };
+}
+
+/** Return a small, deterministic set of priorities using recorded evidence only. */
+export function learningPriorities(state, date = todayKey()) {
+  const due = dueReviews(state, date);
+  const overdue = due.filter(item => dateKey(item.dueDate) < date);
+  const chapters = (state.chapters || []).map(chapter => ({
+    chapter,
+    readiness: chapterPrerequisiteStatus(state, chapter.id),
+    evidence: chapterLearningEvidence(state, chapter.id, date),
+  }));
+  const weak = chapters.filter(item => item.evidence.weak).sort((a, b) => b.evidence.evidence.length - a.evidence.evidence.length || (b.evidence.overdueCount - a.evidence.overdueCount));
+  const readyToStart = chapters.filter(item => item.readiness.ready && !item.readiness.complete && !item.evidence.weak);
+  return { overdueReviews: overdue.length, dueReviews: due.length, weak, readyToStart, chapterEvidence: chapters };
 }
 
 export function totalChapterLectures(chapterId, state) {
@@ -810,7 +1326,248 @@ export function currentTimerMs(state) {
 }
 
 export function dayStudyMs(state, date = todayKey()) {
-  return sum(state.sessions.filter(s => dateKey(s.date) === date), 'durationMs');
+  return sum((state.sessions || []).filter(s => dateKey(s.date) === date), 'durationMs');
+}
+
+const analyticsDuration = session => {
+  const value = Number(session?.durationMs);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+};
+const analyticsValidDateKey = value => {
+  const key = dateKey(value);
+  const parsed = parseDate(key);
+  return parsed && todayKey(parsed) === key ? key : '';
+};
+const analyticsDateInRange = (value, start, end) => {
+  const key = analyticsValidDateKey(value);
+  return Boolean(key && key >= start && key <= end);
+};
+
+/**
+ * Transparent study-time analytics for a fixed date window and its immediately
+ * preceding comparison window. Only positive, finite saved session durations
+ * are counted. Unassigned sessions remain visible rather than being discarded.
+ */
+export function studyAnalytics(state, date = todayKey(), days = 7) {
+  const safeDays = clamp(Math.round(Number(days) || 7), 1, 90);
+  const endDate = analyticsValidDateKey(date) || todayKey();
+  const end = parseDate(endDate) || parseDate(todayKey());
+  const startDate = todayKey(addDays(end, -(safeDays - 1)));
+  const previousEnd = todayKey(addDays(parseDate(startDate), -1));
+  const previousStart = todayKey(addDays(parseDate(previousEnd), -(safeDays - 1)));
+  const allSessions = Array.isArray(state?.sessions) ? state.sessions : [];
+  const validSessions = allSessions.filter(session => analyticsDuration(session) > 0 && analyticsValidDateKey(session.date));
+  const inRange = (start, finish) => validSessions.filter(session => analyticsDateInRange(session.date, start, finish));
+  const currentSessions = inRange(startDate, endDate);
+  const previousSessions = inRange(previousStart, previousEnd);
+  const totalMs = rows => rows.reduce((total, session) => total + analyticsDuration(session), 0);
+  const activeDays = rows => new Set(rows.map(session => dateKey(session.date))).size;
+  const currentMs = totalMs(currentSessions);
+  const previousMs = totalMs(previousSessions);
+  const currentActiveDays = activeDays(currentSessions);
+  const previousActiveDays = activeDays(previousSessions);
+  const groupSessions = (rows, keyFn) => {
+    const map = new Map();
+    rows.forEach(session => {
+      const key = keyFn(session);
+      const entry = map.get(key) || { key, durationMs: 0, sessions: 0 };
+      entry.durationMs += analyticsDuration(session);
+      entry.sessions += 1;
+      map.set(key, entry);
+    });
+    return [...map.values()].sort((a, b) => b.durationMs - a.durationMs || String(a.key).localeCompare(String(b.key)));
+  };
+  const subjectsById = new Map((state?.subjects || []).map(subject => [subject.id, subject.name]));
+  const subjectDistribution = groupSessions(currentSessions, session => session.subjectId || '__unassigned').map(item => ({
+    ...item,
+    label: item.key === '__unassigned' ? 'Unassigned' : subjectsById.get(item.key) || 'Deleted subject',
+  }));
+  const activityLabels = { lecture: 'Watching lectures', recall: 'Active recall', homework: 'Homework questions', extra: 'Extra/reference questions', revision: 'Revision', general: 'General study' };
+  const activityDistribution = groupSessions(currentSessions, session => session.activity || 'general').map(item => ({ ...item, label: activityLabels[item.key] || 'General study' }));
+  const daily = Array.from({ length: safeDays }, (_, index) => {
+    const day = todayKey(addDays(parseDate(startDate), index));
+    const rows = currentSessions.filter(session => dateKey(session.date) === day);
+    return { date: day, durationMs: totalMs(rows), sessionCount: rows.length };
+  });
+  const timedTasks = (state?.tasks || []).filter(task => analyticsDateInRange(task.date, startDate, endDate) && taskDurationMinutes(task) > 0 && !isTaskClosed(task));
+  const sessionsByTask = new Map();
+  currentSessions.filter(session => session.taskId).forEach(session => {
+    const rows = sessionsByTask.get(session.taskId) || [];
+    rows.push(session);
+    sessionsByTask.set(session.taskId, rows);
+  });
+  const linkedTimedTasks = timedTasks.filter(task => sessionsByTask.has(task.id));
+  const plannedLinkedMs = linkedTimedTasks.reduce((total, task) => total + taskDurationMinutes(task) * 60000, 0);
+  const actualLinkedMs = linkedTimedTasks.reduce((total, task) => total + sessionsByTask.get(task.id).reduce((subtotal, session) => subtotal + analyticsDuration(session), 0), 0);
+  const unmatchedTimedTasks = timedTasks.filter(task => !sessionsByTask.has(task.id)).length;
+  const invalidOrEmptySessions = allSessions.filter(session => !analyticsDuration(session) || !analyticsValidDateKey(session.date)).length;
+  return {
+    days: safeDays, startDate, endDate, previousStartDate: previousStart, previousEndDate: previousEnd,
+    current: { durationMs: currentMs, sessionCount: currentSessions.length, activeDays: currentActiveDays, averagePerActiveDayMs: currentActiveDays ? currentMs / currentActiveDays : 0 },
+    previous: { durationMs: previousMs, sessionCount: previousSessions.length, activeDays: previousActiveDays, averagePerActiveDayMs: previousActiveDays ? previousMs / previousActiveDays : 0 },
+    changeMs: currentMs - previousMs,
+    changePercent: previousMs > 0 ? Math.round((currentMs - previousMs) / previousMs * 100) : null,
+    comparisonAvailable: previousMs > 0,
+    daily, subjectDistribution, activityDistribution,
+    plannedVsActual: {
+      timedTaskCount: timedTasks.length, matchedTaskCount: linkedTimedTasks.length,
+      unmatchedTimedTaskCount: unmatchedTimedTasks, plannedMs: plannedLinkedMs, actualMs: actualLinkedMs,
+      varianceMs: actualLinkedMs - plannedLinkedMs,
+      actualToPlannedPercent: plannedLinkedMs > 0 ? Math.round(actualLinkedMs / plannedLinkedMs * 100) : null,
+    },
+    invalidOrEmptySessions,
+  };
+}
+
+/** Weekly task execution rates over a rolling window, without counting archived/skipped work. */
+export function taskExecutionAnalytics(state, date = todayKey(), days = 28) {
+  const safeDays = clamp(Math.round(Number(days) || 28), 7, 84);
+  const endDate = analyticsValidDateKey(date) || todayKey();
+  const end = parseDate(endDate) || parseDate(todayKey());
+  const startDate = todayKey(addDays(end, -(safeDays - 1)));
+  const tasks = (state?.tasks || []).filter(task => analyticsDateInRange(task.date, startDate, endDate) && !isTaskClosed(task));
+  const weeks = [];
+  for (let offset = 0; offset < safeDays; offset += 7) {
+    const from = todayKey(addDays(parseDate(startDate), offset));
+    const to = todayKey(addDays(parseDate(startDate), Math.min(safeDays - 1, offset + 6)));
+    const rows = tasks.filter(task => dateKey(task.date) >= from && dateKey(task.date) <= to);
+    const completed = rows.filter(task => task.done === true).length;
+    weeks.push({ startDate: from, endDate: to, scheduled: rows.length, completed, completionPercent: rows.length ? Math.round(completed / rows.length * 100) : null });
+  }
+  const completed = tasks.filter(task => task.done === true).length;
+  return {
+    startDate, endDate, days: safeDays, scheduled: tasks.length, completed,
+    completionPercent: tasks.length ? Math.round(completed / tasks.length * 100) : null,
+    overdueOpen: overdueTasks(state || {}, endDate).length,
+    weekly: weeks,
+  };
+}
+
+/** Summarise recorded practice-test results; scores are comparable only as percentages. */
+export function assessmentAnalytics(state, date = todayKey(), days = 90) {
+  const safeDays = clamp(Math.round(Number(days) || 90), 1, 365);
+  const endDate = analyticsValidDateKey(date) || todayKey();
+  const startDate = todayKey(addDays(parseDate(endDate) || parseDate(todayKey()), -(safeDays - 1)));
+  const names = new Map((state?.subjects || []).map(subject => [subject.id, subject.name]));
+  const valid = (state?.testResults || []).map(result => {
+    const max = Number(result.maxMarks), score = Number(result.score);
+    const stored = Number(result.percentage);
+    const hasStored = result.percentage !== '' && result.percentage !== null && result.percentage !== undefined;
+    const percentage = hasStored && Number.isFinite(stored) && stored >= 0 && stored <= 100
+      ? stored
+      : Number.isFinite(score) && Number.isFinite(max) && max > 0 && score >= 0 && score <= max ? score / max * 100 : null;
+    return { ...result, computedPercentage: percentage };
+  }).filter(result => result.computedPercentage !== null && analyticsDateInRange(result.date, startDate, endDate));
+  const grouped = new Map();
+  valid.forEach(result => {
+    const key = result.subjectId || '__unassigned';
+    const rows = grouped.get(key) || [];
+    rows.push(result);
+    grouped.set(key, rows);
+  });
+  const bySubject = [...grouped.entries()].map(([key, rows]) => {
+    rows.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    const average = rows.reduce((total, row) => total + row.computedPercentage, 0) / rows.length;
+    const first = rows[0].computedPercentage, latest = rows[rows.length - 1].computedPercentage;
+    return { subjectId: key === '__unassigned' ? '' : key, label: key === '__unassigned' ? 'Unassigned' : names.get(key) || 'Deleted subject', count: rows.length, averagePercent: Math.round(average * 10) / 10, firstPercent: first, latestPercent: latest, changePercent: rows.length >= 2 ? Math.round((latest - first) * 10) / 10 : null, latestDate: rows[rows.length - 1].date, results: rows };
+  }).sort((a, b) => b.latestDate.localeCompare(a.latestDate));
+  return { startDate, endDate, days: safeDays, testCount: valid.length, bySubject };
+}
+
+/** Learning outcomes kept separate: question results, recall ratings and known-total coverage. */
+export function learningOutcomeAnalytics(state, date = todayKey(), days = 28) {
+  const safeDays = clamp(Math.round(Number(days) || 28), 1, 365);
+  const endDate = analyticsValidDateKey(date) || todayKey();
+  const startDate = todayKey(addDays(parseDate(endDate) || parseDate(todayKey()), -(safeDays - 1)));
+  const inRange = item => analyticsDateInRange(item.date, startDate, endDate);
+  const practices = (state?.practices || []).filter(inRange);
+  const attempted = practices.reduce((total, item) => total + Math.max(0, Number(item.attempted) || 0), 0);
+  const solved = practices.reduce((total, item) => total + Math.max(0, Number(item.solved) || 0), 0);
+  const qualityMap = { again: 'Again', difficult: 'Again', forgotten: 'Again', hard: 'Hard', partial: 'Hard', good: 'Good', strong: 'Good', recalled: 'Good', easy: 'Easy' };
+  const recallCounts = { Again: 0, Hard: 0, Good: 0, Easy: 0 };
+  (state?.recalls || []).filter(inRange).forEach(item => { const label = qualityMap[item.quality] || 'Hard'; recallCounts[label] += 1; });
+  const mistakeCounts = {};
+  practices.filter(item => item.mistakeCategory).forEach(item => { mistakeCounts[item.mistakeCategory] = (mistakeCounts[item.mistakeCategory] || 0) + 1; });
+  const knownChapters = (state?.chapters || []).filter(chapter => chapterLectureCountMode(chapter) === 'known');
+  const knownChapterIds = new Set(knownChapters.map(chapter => chapter.id));
+  const plannedLectures = knownChapters.reduce((total, chapter) => total + Math.max(0, Number(chapter.totalLectures) || 0), 0);
+  const completedLectures = (state?.lectures || []).filter(lecture => knownChapterIds.has(lecture.chapterId) && lecture.status === 'completed').length;
+  return {
+    startDate, endDate, days: safeDays,
+    practice: { records: practices.length, attempted, solved, notSolved: Math.max(0, attempted - solved), accuracyPercent: attempted ? Math.round(solved / attempted * 100) : null, mistakeCounts },
+    recall: { sessions: Object.values(recallCounts).reduce((total, count) => total + count, 0), counts: recallCounts },
+    coverage: { plannedLectures, completedLectures, percent: plannedLectures > 0 ? Math.min(100, Math.round(completedLectures / plannedLectures * 100)) : null, excludedCompleted: (state?.lectures || []).filter(lecture => lecture.status === 'completed' && !knownChapterIds.has(lecture.chapterId)).length },
+  };
+}
+
+/** Progress for user-defined goals without averaging unlike units into one score. */
+export function goalProgressAnalytics(state) {
+  return (state?.goals || []).map(goal => {
+    const target = Number(goal.targetValue), current = Number(goal.currentValue);
+    const hasTargetValue = goal.targetValue != null && String(goal.targetValue).trim() !== '';
+    const hasCurrentValue = goal.currentValue != null && String(goal.currentValue).trim() !== '';
+    const hasNumericTarget = hasTargetValue && hasCurrentValue && Number.isFinite(target) && target > 0 && Number.isFinite(current);
+    const milestones = Array.isArray(goal.milestones) ? goal.milestones : [];
+    const completedMilestones = milestones.filter(item => item.done === true).length;
+    const percent = hasNumericTarget ? Math.min(100, Math.max(0, Math.round(current / target * 100))) : milestones.length ? Math.round(completedMilestones / milestones.length * 100) : null;
+    return { id: goal.id, title: goal.title || 'Untitled goal', unit: goal.unit || '', current: hasNumericTarget ? current : null, target: hasNumericTarget ? target : null, milestones: milestones.length, completedMilestones, percent, targetDate: goal.targetDate || '' };
+  });
+}
+
+/** Small, explainable next-step suggestions from overdue records and learning evidence. */
+export function productivityRecommendations(state, date = todayKey()) {
+  const recommendations = [];
+  const overdueTaskRows = overdueTasks(state || {}, date);
+  const overdueReviewRows = overdueReviews(state || {}, date);
+  if (overdueTaskRows.length) recommendations.push({ id: 'overdue-tasks', priority: 'high', title: `${overdueTaskRows.length} overdue task${overdueTaskRows.length === 1 ? '' : 's'} need a decision`, detail: 'Choose which work still matters, then reschedule, split or intentionally skip it. Nothing is moved automatically.', page: 'recovery', cta: 'Review missed tasks' });
+  if (overdueReviewRows.length) recommendations.push({ id: 'overdue-reviews', priority: 'high', page: 'reviews', title: `${overdueReviewRows.length} overdue review${overdueReviewRows.length === 1 ? '' : 's'}`, detail: 'Retrieval is due. Review the material and record the recall quality before adding more new material.', cta: 'Open overdue reviews' });
+  else {
+    const dueToday = dueReviews(state || {}, date).filter(review => dateKey(review.dueDate) === date);
+    if (dueToday.length) recommendations.push({ id: 'reviews-today', priority: 'medium', page: 'reviews', title: `${dueToday.length} review${dueToday.length === 1 ? '' : 's'} due today`, detail: 'Complete retrieval and record recall quality before adding more new material.', cta: 'Open today’s reviews' });
+  }
+  const windowEnd = todayKey(addDays(parseDate(date) || parseDate(todayKey()), 6));
+  const upcomingTimed = (state?.tasks || []).filter(task => !task.done && !isTaskClosed(task) && task.startTime && task.endTime && analyticsDateInRange(task.date, date, windowEnd)).sort((a, b) => dateKey(a.date).localeCompare(dateKey(b.date)) || String(a.startTime).localeCompare(String(b.startTime)));
+  let overlapCount = 0;
+  for (let index = 0; index < upcomingTimed.length; index++) {
+    for (let next = index + 1; next < upcomingTimed.length; next++) {
+      const first = upcomingTimed[index], second = upcomingTimed[next];
+      if (first.date !== second.date) break;
+      if (first.startTime < second.endTime && first.endTime > second.startTime) overlapCount++;
+    }
+  }
+  if (overlapCount) recommendations.push({ id: 'planner-overlaps', priority: 'high', page: 'planner', title: `${overlapCount} overlapping time-block pair${overlapCount === 1 ? '' : 's'} this week`, detail: 'Two active tasks reserve overlapping time. Adjust one block before relying on this schedule.', cta: 'Fix Planner blocks' });
+  const deadlineStart = todayKey(addDays(parseDate(date) || parseDate(todayKey()), 1));
+  const deadlineEnd = todayKey(addDays(parseDate(date) || parseDate(todayKey()), 3));
+  const upcomingDeadlines = (state?.tasks || []).filter(task => !task.done && !isTaskClosed(task) && !task.reviewId && analyticsDateInRange(task.date, deadlineStart, deadlineEnd))
+    .sort((a, b) => ({ high: 0, medium: 1, low: 2 }[a.priority] ?? 3) - ({ high: 0, medium: 1, low: 2 }[b.priority] ?? 3) || dateKey(a.date).localeCompare(dateKey(b.date)));
+  if (upcomingDeadlines.length) {
+    const nearest = upcomingDeadlines.reduce((earliest, task) => !earliest || dateKey(task.date) < dateKey(earliest.date) ? task : earliest, null);
+    recommendations.push({ id: 'upcoming-deadlines', priority: 'medium', page: 'planner', title: `${upcomingDeadlines.length} task deadline${upcomingDeadlines.length === 1 ? '' : 's'} in the next three days`, detail: `The nearest is “${nearest.title || 'Untitled task'}” on ${formatDate(nearest.date)}. Check the workload and adjust the plan if needed; dates are not changed automatically.`, cta: 'Review upcoming tasks' });
+  }
+  const learning = learningPriorities(state || {}, date);
+  learning.weak.slice(0, 2).forEach(({ chapter, evidence }) => {
+    const subject = (state?.subjects || []).find(item => item.id === chapter.subjectId);
+    recommendations.push({ id: `weak-${chapter.id}`, priority: 'medium', action: `new-practice-chapter:${chapter.id}`, title: `Practise ${chapter.name}`, detail: `${subject?.name ? `${subject.name} · ` : ''}${evidence.evidence.join(' ')} Use a focused question set or retrieve the key ideas.`, cta: 'Practise topic' });
+  });
+  const retryCandidates = (state?.practices || []).filter(item => analyticsValidDateKey(item.retryDate) && dateKey(item.retryDate) <= date && !(state?.practices || []).some(child => child.retryOf === item.id));
+  const retry = retryCandidates.sort((a, b) => dateKey(a.retryDate).localeCompare(dateKey(b.retryDate)))[0];
+  if (retry && !recommendations.some(item => item.id.startsWith('weak-'))) recommendations.push({ id: `practice-retry-${retry.id}`, priority: 'medium', action: `retry-practice:${retry.id}`, title: `Retry ${retry.setName || 'a question set'}`, detail: 'A correction retry date has arrived. Reattempt the questions and record a new practice result.', cta: 'Record a retry' });
+  const today = parseDate(date) || parseDate(todayKey());
+  const upcomingExams = (state?.exams || []).filter(exam => {
+    const examDate = parseDate(exam.date);
+    return examDate && examDate >= today && daysBetween(date, dateKey(exam.date)) <= 14;
+  }).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const examWithoutTest = upcomingExams.find(exam => !(state?.testResults || []).some(result => result.examId === exam.id));
+  if (examWithoutTest) recommendations.push({ id: `exam-practice-${examWithoutTest.id}`, priority: 'medium', title: `Prepare evidence for ${examWithoutTest.name}`, detail: `This exam is on ${formatDate(examWithoutTest.date)}. If you have attempted a practice test, record the result to make subject-level trends visible.`, page: 'learning', cta: 'Open exam planning' });
+  const dueGoal = goalProgressAnalytics(state || {}).find(goal => goal.targetDate && goal.percent !== null && goal.percent < 100 && analyticsValidDateKey(goal.targetDate) && dateKey(goal.targetDate) <= windowEnd);
+  if (dueGoal) recommendations.push({ id: `goal-deadline-${dueGoal.id}`, priority: 'medium', title: `Review the target date for ${dueGoal.title}`, detail: `The recorded target date is ${formatDate(dueGoal.targetDate)} and the saved progress is ${dueGoal.percent}%. Decide whether to adjust the plan or the date; XENLYF will not change it automatically.`, page: 'command', cta: 'Review goal' });
+  if (!recommendations.length) {
+    const recent = studyAnalytics(state || {}, date, 7);
+    recommendations.push(recent.current.sessionCount
+      ? { id: 'review-evidence', priority: 'low', title: 'Review your recent evidence', detail: 'No urgent backlog or weak-topic flag is available. Compare your recorded time, practice attempts and recall sessions before choosing what to change.', page: 'study', cta: 'Open analytics' }
+      : { id: 'start-recording', priority: 'low', title: 'Start with one real study record', detail: 'Save a focused session and link it to a subject or activity. Recommendations become useful as actual records accumulate.', page: 'study', cta: 'Start a study session' });
+  }
+  return recommendations.slice(0, 5);
 }
 
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xenlyf-shell-v3.3.4';
+const CACHE_NAME = 'xenlyf-shell-v3.4.3';
 const APP_SHELL = [
   './',
   './index.html',
@@ -9,6 +9,9 @@ const APP_SHELL = [
   './assets/js/data.js',
   './assets/js/ui.js',
   './assets/js/views.js',
+  './assets/js/backup.js',
+  './assets/js/backup-core.js',
+  './assets/js/backup-worker.js',
   './assets/icons/favicon.svg',
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png'

@@ -1,13 +1,15 @@
 import { loadState, saveState, clearState } from './db.js';
 import {
-  defaultState, normaliseState, createId, todayKey, addDays, parseDate, formatDate, formatDuration, sortAcademicStages, chapterLectureCountMode,
+  defaultState, normaliseState, createId, todayKey, addDays, parseDate, formatDate, formatTime, formatLiveTime, setFormatPreferences, searchWorkspaceRecords, startOfWeek, formatDuration, sortAcademicStages, chapterLectureCountMode,
   currentTimerMs, dueReviews, dueTaskReminders, reminderLeadMinutes, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams,
-  createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews, normalizeReviewQuality, nextTaskDate, taskTimeConflict, suggestNextTimeSlot, copyOneOffTasksToNextWeek, reorderAcademicStages, isTaskClosed, nearestExamDateForLecture, escapeHTML as e,
+  createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews, normalizeReviewQuality, nextTaskDate, taskTimeConflict, rescheduleLinkedReviewTasks, suggestNextTimeSlot, copyOneOffTasksToNextWeek, reorderAcademicStages, isTaskClosed, prioritizeRecoveryTasks, suggestRecoveryDate, nearestExamDateForLecture, detachDeletedLearningLinks, escapeHTML as e,
 } from './data.js';
 import {
   openModal, closeModal, toast, field, selectOptions, confirmDialog, actionButton, icon,
 } from './ui.js';
 import { renderShell, renderPage, guideTocMarkup } from './views.js';
+import { jsonStringChunks } from './backup.js';
+import { readAndNormalizeBackup, commitBackupAfterSave } from './backup-core.js';
 
 let state;
 let page = 'today';
@@ -57,7 +59,10 @@ async function persist({ rerender = true } = {}) {
   let result;
   try { result = await saveQueue; }
   catch (error) {
-    toast('Save failed. Your current page is still open, but this change is not confirmed as saved. Export a backup before closing.', 'error');
+    const message = error?.code === 'XENLYF_CONFLICT'
+      ? 'Another tab saved newer data, so this stale save was blocked. Export a backup from this tab for reference, close it, and reload; do not import that older backup over newer data without reconciling it.'
+      : 'Save failed. Your current page is still open, but this change is not confirmed as saved. Export a backup before closing.';
+    toast(message, 'error');
     error.xenlyfSaveNotified = true;
     throw error;
   }
@@ -73,9 +78,7 @@ function updateLiveClock() {
   const clock = $('#live-clock');
   if (!clock) return;
   const now = new Date();
-  clock.textContent = new Intl.DateTimeFormat(undefined, {
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  }).format(now);
+  clock.textContent = formatLiveTime(now);
   clock.dateTime = now.toISOString();
 }
 
@@ -88,16 +91,26 @@ function startLiveClock() {
 function applyTheme() {
   document.documentElement.dataset.theme = state.settings.theme || 'system';
   document.documentElement.classList.toggle('compact', Boolean(state.settings.compact));
+  setFormatPreferences(state.settings);
 }
 
 function render() {
   applyTheme();
   const content = $('#page-content');
   if (content) content.innerHTML = renderPage(state, page, { calendarMonth, weekOffset });
-  $$('.nav-link, .dock-item').forEach(el => el.classList.toggle('active', el.dataset.page === page));
+  $$('.nav-link, .dock-item').forEach(el => {
+    const active = el.dataset.page === page;
+    el.classList.toggle('active', active);
+    if (active) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
+  });
   $('.mobile-dock [data-action="toggle-menu"]')?.classList.toggle('active', !['today','learning','study','planner'].includes(page));
+  const settingsTopbar = $('.topbar [data-page="settings"]');
+  if (settingsTopbar) { if (page === 'settings') settingsTopbar.setAttribute('aria-current', 'page'); else settingsTopbar.removeAttribute('aria-current'); }
   const crumb = $('.crumb strong');
-  if (crumb) crumb.textContent = ({today:'Today',learning:'Learning',study:'Study time',reviews:'Reviews',planner:'Planner',recovery:'Recovery',ritual:'Ritual & vision',command:'Command centre',problems:'Problem solving',settings:'Settings & data',guide:'Guide & help'})[page] || 'Today';
+  const pageLabel = ({today:'Today',learning:'Learning',study:'Study time',reviews:'Reviews',planner:'Planner',recovery:'Recovery',ritual:'Ritual & vision',command:'Command centre',problems:'Problem solving',settings:'Settings & data',guide:'Guide & help'})[page] || 'Today';
+  if (crumb) crumb.textContent = pageLabel;
+  document.title = `XENLYF · ${pageLabel}`;
   const profile = $('.profile-mini span');
   if (profile) profile.textContent = state.profile.name || 'Your workspace';
   const avatar = $('.profile-mini .avatar');
@@ -193,6 +206,7 @@ async function navigate(to) {
   if (mobileSidebarLayout()) setMenuOpen(false);
   await persist();
   resetSectionScroll();
+  requestAnimationFrame(() => $('#page-content')?.focus({ preventScroll: true }));
 }
 
 
@@ -343,6 +357,58 @@ function lectureForm(chapterId, existing = null) {
   openModal({title:existing?'Edit lecture':'Add lecture',subtitle:`${subject(ch.subjectId)?.name||'Subject'} · ${ch.name}`,content:`${field('Lecture title or number','title',existing?.title||'','text',{required:true,placeholder:'e.g. Lecture 01 — Limits'})}${field('Study notes','notes',existing?.notes||'','textarea')}`,onSubmit:async fd=>{const title=val(fd,'title');if(!title)throw new Error('Add a lecture title.');if(existing)Object.assign(existing,{title,notes:val(fd,'notes')});else state.lectures.push({id:createId('lec'),chapterId:ch.id,title,notes:val(fd,'notes'),status:'planned',createdAt:new Date().toISOString(),completedAt:null});await persist();toast(existing?'Lecture updated.':'Lecture added.');}});
 }
 
+function learningResourceForm(existing = null, defaults = {}) {
+  const linkedLecture = lecture(existing?.lectureId || defaults.lectureId);
+  const linkedChapter = chapter(existing?.chapterId || defaults.chapterId || linkedLecture?.chapterId);
+  const selectedSubject = existing?.subjectId || defaults.subjectId || linkedChapter?.subjectId || state.subjects[0]?.id || '';
+  const chapterOptions = state.chapters.map(item => ({ id: item.id, name: `${subject(item.subjectId)?.name || 'Subject'} · ${item.name}` }));
+  const lectureOptions = state.lectures.map(item => ({ id: item.id, name: lectureLabel(item, state) }));
+  const typeOptions = [
+    { value: 'article', label: 'Article / webpage' },
+    { value: 'video', label: 'Video' },
+    { value: 'pdf', label: 'PDF / document' },
+    { value: 'course', label: 'Course / lesson' },
+    { value: 'other', label: 'Other' },
+  ];
+  openModal({
+    title: existing ? 'Edit learning resource' : 'Add learning resource',
+    subtitle: 'Save a trusted source link against the relevant learning area. Only HTTP and HTTPS URLs are accepted.',
+    content: `${field('Resource title','title',existing?.title||'','text',{required:true,placeholder:'e.g. Chapter 4 worked examples'})}${field('URL','url',existing?.url||'','url',{required:true,placeholder:'https://…'})}${field('Resource type','type',existing?.type||'article','select',{options:typeOptions})}${field('Subject','subjectId',selectedSubject,'select',{options:selectOptions(state.subjects),required:true})}${field('Chapter (optional)','chapterId',linkedChapter?.id||'','select',{options:selectOptions(chapterOptions)})}${field('Lecture (optional)','lectureId',linkedLecture?.id||'','select',{options:selectOptions(lectureOptions)})}${field('Notes (optional)','notes',existing?.notes||'','textarea',{placeholder:'Why this resource is useful, which section to read, or what to practise.'})}<p class="field-hint">A chapter or lecture link must belong to the selected subject. Resources are included in your JSON backup.</p>`,
+    wide: true,
+    onSubmit: async fd => {
+      const title = val(fd, 'title').slice(0, 160);
+      const subjectId = val(fd, 'subjectId');
+      const chapterId = val(fd, 'chapterId');
+      const lectureId = val(fd, 'lectureId');
+      const selectedChapter = chapter(chapterId || lecture(lectureId)?.chapterId);
+      const selectedLecture = lecture(lectureId);
+      if (!title) throw new Error('Add a resource title.');
+      if (!subject(subjectId)) throw new Error('Choose a valid subject.');
+      if (selectedChapter && selectedChapter.subjectId !== subjectId) throw new Error('The chapter must belong to the selected subject.');
+      if (selectedLecture && selectedLecture.chapterId !== selectedChapter?.id) throw new Error('The lecture must belong to the selected chapter.');
+      let url;
+      try {
+        const parsed = new URL(val(fd, 'url'));
+        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported protocol');
+        url = parsed.href;
+      } catch {
+        throw new Error('Enter a valid HTTP or HTTPS URL.');
+      }
+      const obj = {
+        id: existing?.id || createId('res'), title, url,
+        type: typeOptions.some(item => item.value === val(fd, 'type')) ? val(fd, 'type') : 'other',
+        subjectId, chapterId: selectedChapter?.id || '', lectureId: selectedLecture?.id || '',
+        notes: val(fd, 'notes').slice(0, 2000),
+        createdAt: existing?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      if (existing) Object.assign(existing, obj); else state.learningResources.push(obj);
+      await persist();
+      toast(existing ? 'Learning resource updated.' : 'Learning resource saved.');
+    },
+  });
+}
+
 function lectureActions(id) {
   const l=lecture(id); if(!l)return;
   const recallCount=state.recalls.filter(r=>r.lectureId===id).length;
@@ -371,7 +437,7 @@ function completeReviewRecord(review, {quality, remembered='', forgotten='', not
   const next = scheduleAfterReview(state, review, normalized, date);
   // A review scheduled as a Planner task is complete only after its retrieval
   // result is recorded, never from the task checkbox alone.
-  state.tasks.filter(task => task.reviewId === review.id).forEach(task => { task.done = true; task.completedAt = date; });
+  state.tasks.filter(task => task.reviewId === review.id && !isTaskClosed(task)).forEach(task => { task.done = true; task.completedAt = date; });
   rebalanceAdaptiveReviews(state, date);
   return next;
 }
@@ -388,10 +454,10 @@ function recallForm(lectureId) {
   }});
 }
 
-function practiceForm({ lectureId = '', existing = null, retryFromId = '' } = {}) {
+function practiceForm({ lectureId = '', chapterId = '', existing = null, retryFromId = '' } = {}) {
   const retrySource = state.practices.find(item => item.id === retryFromId) || null;
   const linkedLecture = lecture(lectureId || existing?.lectureId || retrySource?.lectureId);
-  const linkedChapter = chapter(existing?.chapterId || retrySource?.chapterId || linkedLecture?.chapterId);
+  const linkedChapter = chapter(existing?.chapterId || retrySource?.chapterId || chapterId || linkedLecture?.chapterId);
   const selectedSubject = existing?.subjectId || retrySource?.subjectId || linkedChapter?.subjectId || '';
   const categoryOptions = [
     { value: 'concept', label: 'Conceptual misunderstanding' },
@@ -449,7 +515,7 @@ function reviewCompleteForm(id) {
 function planReviewInPlanner(reviewId) {
   const review = state.reviews.find(item => item.id === reviewId && !item.completedAt);
   if (!review) return toast('This review is no longer active.', 'error');
-  const existing = state.tasks.find(task => task.reviewId === reviewId && !task.done);
+  const existing = state.tasks.find(task => task.reviewId === reviewId && !task.done && !isTaskClosed(task));
   if (existing) return taskForm(existing);
   const date = review.dueDate < todayKey() ? todayKey() : review.dueDate;
   return taskForm(null, date, '', review);
@@ -504,11 +570,10 @@ function parseDateSafe(value) {
 
 function copyDisplayedWeekToNext() {
   const anchor = addDays(new Date(), Number(weekOffset || 0) * 7);
-  const displayedMonday = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate());
-  displayedMonday.setDate(displayedMonday.getDate() - ((displayedMonday.getDay() + 6) % 7));
-  const sourceStart = todayKey(displayedMonday);
-  const sourceEnd = todayKey(addDays(displayedMonday, 6));
-  const nextStart = addDays(displayedMonday, 7);
+  const displayedWeekStart = startOfWeek(anchor);
+  const sourceStart = todayKey(displayedWeekStart);
+  const sourceEnd = todayKey(addDays(displayedWeekStart, 6));
+  const nextStart = addDays(displayedWeekStart, 7);
   const nextEnd = todayKey(addDays(nextStart, 6));
   const plan = copyOneOffTasksToNextWeek(state.tasks, sourceStart, sourceEnd);
   if (!plan.sourceCount) return toast('There are no tasks in this week to copy.', 'error');
@@ -533,10 +598,19 @@ function recoveryTask(taskId) {
 function recoveryRescheduleTask(taskId) {
   const task = recoveryTask(taskId);
   if (!task) return toast('This task is no longer in the recovery queue.', 'error');
+  const suggestion = suggestRecoveryDate(state, task.id);
+  const suggestedDate = suggestion?.date || todayKey();
+  const suggestedBlockConflict = taskTimeConflict({ date: suggestedDate, startTime: task.startTime, endTime: task.endTime }, state.tasks, task.id);
+  const suggestedStart = suggestedBlockConflict ? '' : (task.startTime || '');
+  const suggestedEnd = suggestedBlockConflict ? '' : (task.endTime || '');
+  const workloadHint = suggestion
+    ? ` Suggested lighter date: ${formatDate(suggestion.date)} (${suggestion.commitments} open commitment${suggestion.commitments === 1 ? '' : 's'}: ${suggestion.taskCount} Planner task(s), ${suggestion.unplannedReviewCount} unplanned review(s), ${suggestion.blockedMinutes} time-blocked minutes). This is only a suggestion; nothing moves until you confirm.`
+    : ' Choose a date you can genuinely protect.';
+  const blockHint = suggestedBlockConflict ? ' The old time block conflicts on the suggested day, so its times were cleared. You can enter another free block.' : '';
   openModal({
     title: 'Reschedule missed task',
     subtitle: 'Choose a date you can realistically protect. The original missed date stays in the record.',
-    content: `${field('New date','date',todayKey(),'date',{required:true})}<div class="form-grid">${field('Start time (optional)','startTime',task.startTime||'','time')}${field('End time (optional)','endTime',task.endTime||'','time')}</div><p class="field-hint">Leave both times blank for flexible work. A new date must be today or later. Existing time blocks are checked for conflicts.</p>`,
+    content: `${field('New date','date',suggestedDate,'date',{required:true})}<div class="form-grid">${field('Start time (optional)','startTime',suggestedStart,'time')}${field('End time (optional)','endTime',suggestedEnd,'time')}</div><p class="field-hint">Leave both times blank for flexible work. A new date must be today or later. Existing time blocks are checked for conflicts.${workloadHint}${blockHint}</p>`,
     onSubmit: async fd => {
       const date = val(fd, 'date');
       const startTime = val(fd, 'startTime');
@@ -621,15 +695,23 @@ function recoverySkipTask(taskId) {
 function recoveryDeferReview(reviewId) {
   const review = state.reviews.find(item => item.id === reviewId && !item.completedAt);
   if (!review) return toast('This review is no longer active.', 'error');
-  const defaultDate = todayKey(addDays(new Date(), 1));
+  const tomorrowDate = todayKey(addDays(new Date(), 1));
   const examDate = nearestExamDateForLecture(state, review.lectureId, todayKey());
   const lastReviewDate = examDate ? todayKey(addDays(parseDate(examDate), -1)) : '';
+  const reviewWindowDays = examDate
+    ? Math.max(1, Math.floor((parseDate(lastReviewDate) - parseDate(tomorrowDate)) / 86400000) + 1)
+    : 7;
+  const workloadSuggestion = suggestRecoveryDate(state, '', tomorrowDate, reviewWindowDays);
+  const defaultDate = workloadSuggestion?.date || tomorrowDate;
   if (examDate && lastReviewDate <= todayKey()) return toast(`This review must be completed today before the exam on ${formatDate(examDate)}. Use Review now.`, 'error');
   const examHint = examDate ? ` The next exam is ${formatDate(examDate)}, so schedule no later than ${formatDate(lastReviewDate)}.` : '';
+  const workloadHint = workloadSuggestion
+    ? ` Suggested lighter date: ${formatDate(workloadSuggestion.date)} (${workloadSuggestion.commitments} open commitment(s), including ${workloadSuggestion.taskCount} Planner task(s) and ${workloadSuggestion.unplannedReviewCount} unplanned review(s), with ${workloadSuggestion.blockedMinutes} time-blocked minutes). This is advisory; change it to any valid date.`
+    : ' Choose a date you can protect.';
   openModal({
     title: 'Reschedule missed review',
     subtitle: 'Deferring changes the due date; it does not count as recall. The next FSRS interval is calculated after you actually complete the review.',
-    content: `${field('New review date','date',defaultDate,'date',{required:true})}${field('Reason / context (optional)','reason',review.deferReason||'','textarea',{placeholder:'e.g. Today is already full; protect a 20-minute block tomorrow.'})}<p class="field-hint">Choose tomorrow or a later date. You can also leave the review overdue and use Review now whenever you are ready.${examHint}</p>`,
+    content: `${field('New review date','date',defaultDate,'date',{required:true})}${field('Reason / context (optional)','reason',review.deferReason||'','textarea',{placeholder:'e.g. Today is already full; protect a 20-minute block tomorrow.'})}<p class="field-hint">Choose tomorrow or a later date. You can also leave the review overdue and use Review now whenever you are ready.${workloadHint}${examHint}</p>`,
     onSubmit: async fd => {
       const date = val(fd, 'date');
       if (!date || date <= todayKey()) throw new Error('Choose tomorrow or a later date, or use Review now to complete it today.');
@@ -644,16 +726,7 @@ function recoveryDeferReview(reviewId) {
       review.deferReason = val(fd, 'reason');
       review.targetDate = date;
       review.dueDate = date;
-      const linkedTask = state.tasks.find(task => task.reviewId === review.id && !task.done);
-      if (linkedTask) {
-        const clash = taskTimeConflict({ date, startTime: linkedTask.startTime, endTime: linkedTask.endTime }, state.tasks, linkedTask.id);
-        linkedTask.date = date;
-        if (clash) {
-          linkedTask.startTime = '';
-          linkedTask.endTime = '';
-          linkedTask.notes = [linkedTask.notes, `Time block cleared when the linked review was moved because it overlapped “${clash.title}”.`].filter(Boolean).join('\n');
-        }
-      }
+      rescheduleLinkedReviewTasks(state.tasks, review.id, date);
       await persist();
       toast(`Review moved to ${formatDate(date)}. It is still incomplete.`);
     },
@@ -848,34 +921,242 @@ function lectureHistory(id) {
 }
 
 function searchWorkspace(query) {
-  const q=query.toLowerCase().trim();if(!q)return;
-  const results=[];
-  state.subjects.forEach(x=>{if(x.name.toLowerCase().includes(q))results.push({type:'Subject',name:x.name,action:`search-subject:${x.id}`});});
-  state.chapters.forEach(x=>{if(x.name.toLowerCase().includes(q))results.push({type:'Chapter',name:x.name,action:`search-learning:${x.id}`});});
-  state.lectures.forEach(x=>{if(x.title.toLowerCase().includes(q))results.push({type:'Lecture',name:x.title,action:`search-lecture:${x.id}`});});
-  state.tasks.forEach(x=>{if(x.title.toLowerCase().includes(q))results.push({type:'Task',name:x.title,action:`search-task:${x.id}`});});
-  state.goals.forEach(x=>{if(x.title.toLowerCase().includes(q))results.push({type:'Goal',name:x.title,action:`search-command:${x.id}`});});
-  openModal({title:`Search · ${query}`,subtitle:`${results.length} result${results.length===1?'':'s'} in your local workspace`,content:results.length?`<div class="grid" style="gap:7px">${results.slice(0,30).map(r=>`<button type="button" class="button button-secondary" style="justify-content:space-between" data-action="${r.action}"><span>${e(r.name)}</span><span class="tag">${r.type}</span></button>`).join('')}</div>`:'<p class="page-subtitle">No matching subjects, chapters, lectures, tasks, or goals found.</p>'});
+  const q = String(query || '').trim();
+  if (!q) return;
+  const results = searchWorkspaceRecords(state, q, 50);
+  openModal({
+    title: `Search · ${q}`,
+    subtitle: `${results.length} result${results.length === 1 ? '' : 's'} across your local workspace`,
+    content: results.length
+      ? `<div class="search-results-list">${results.map(result => `<button type="button" class="search-result-button" data-action="${e(result.action)}" aria-label="Open ${e(result.type)}: ${e(result.name)}. ${e(result.detail)}"><span class="search-result-copy"><strong>${e(result.name)}</strong><small>${e(result.detail)}</small></span><span class="tag">${e(result.type)}</span></button>`).join('')}</div>`
+      : `<div class="empty-state"><div class="empty-mark">${icon('search',23)}</div><h3>No matching records</h3><p>Try Learning records, reviews, practice, study sessions, Planner tasks, exams, goals, reflections, routines or investigations. Search also checks saved notes and descriptions.</p></div>`,
+    wide: true,
+  });
 }
 
-function downloadBackup() {
-  const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`xenlyf-backup-${todayKey()}.json`;document.body.append(a);a.click();a.remove();URL.revokeObjectURL(url);toast('Backup download started.');
+function formatBackupSize(bytes) {
+  const value = Math.max(0, Number(bytes) || 0);
+  if (value < 1024) return `${value.toLocaleString()} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let amount = value / 1024;
+  let unit = units[0];
+  for (let index = 1; amount >= 1024 && index < units.length; index++) {
+    amount /= 1024;
+    unit = units[index];
+  }
+  return `${amount.toFixed(amount >= 100 ? 0 : amount >= 10 ? 1 : 2)} ${unit}`;
+}
+
+function setBackupStatus(message, isError = false) {
+  const status = $('#backup-status');
+  if (!status) return;
+  status.hidden = !message;
+  status.textContent = message || '';
+  status.classList.toggle('is-error', Boolean(isError));
+}
+
+async function downloadBackup() {
+  const fileName = `xenlyf-backup-${todayKey()}.json`;
+  const encoder = new TextEncoder();
+  let bytesWritten = 0;
+  let lastStatusAt = 0;
+  const updateProgress = () => {
+    if (bytesWritten - lastStatusAt >= 4 * 1024 * 1024) {
+      setBackupStatus(`Preparing backup… ${formatBackupSize(bytesWritten)} written.`);
+      lastStatusAt = bytesWritten;
+    }
+  };
+
+  // File System Access writes each serialized chunk to disk as it is produced.
+  // The picker is invoked before the first await to preserve the browser gesture.
+  if (typeof window.showSaveFilePicker === 'function') {
+    let handle;
+    try {
+      setBackupStatus('Choose where to save your backup. The file will be written in chunks.');
+      handle = await window.showSaveFilePicker({
+        suggestedName: fileName,
+        types: [{ description: 'XENLYF JSON backup', accept: { 'application/json': ['.json'] } }],
+      });
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        setBackupStatus('Backup export cancelled. Your workspace was not changed.');
+        return;
+      }
+      setBackupStatus(`Could not open the save destination: ${error.message || error}`, true);
+      toast('Backup export could not start.', 'error');
+      return;
+    }
+
+    let writable;
+    try {
+      writable = await handle.createWritable();
+      setBackupStatus('Writing backup directly to the selected file…');
+      for (const chunk of jsonStringChunks(state)) {
+        const bytes = encoder.encode(chunk);
+        await writable.write(bytes);
+        bytesWritten += bytes.byteLength;
+        updateProgress();
+      }
+      await writable.close();
+      setBackupStatus(`Backup saved successfully (${formatBackupSize(bytesWritten)}).`);
+      toast(`Backup saved (${formatBackupSize(bytesWritten)}).`);
+    } catch (error) {
+      try { await writable?.abort(error); } catch { /* The write may already be closed. */ }
+      setBackupStatus(`Backup could not be completed: ${error.message || error}. Your workspace was not changed.`, true);
+      toast('Backup export failed. Your workspace remains unchanged.', 'error');
+    }
+    return;
+  }
+
+  // Compatibility fallback for browsers without a direct-to-file API. It keeps
+  // JSON serialization chunked instead of constructing one giant JSON string.
+  // Blob creation is still browser-managed and may need memory proportional to
+  // the backup size on these browsers.
+  try {
+    setBackupStatus('This browser cannot stream directly to a file. Preparing a chunked download in browser-managed memory…');
+    const parts = [];
+    for (const chunk of jsonStringChunks(state)) {
+      parts.push(chunk);
+      bytesWritten += encoder.encode(chunk).byteLength;
+      const previousStatusAt = lastStatusAt;
+      updateProgress();
+      if (lastStatusAt !== previousStatusAt) await new Promise(resolve => requestAnimationFrame(resolve));
+    }
+    const blob = new Blob(parts, { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.append(link);
+    try { link.click(); }
+    finally { link.remove(); }
+    // Retain the URL for browser download handling, especially on slower devices.
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    setBackupStatus(`Backup download started (${formatBackupSize(blob.size)}).`);
+    toast(`Backup download started (${formatBackupSize(blob.size)}).`);
+  } catch (error) {
+    setBackupStatus(`Backup could not be prepared: ${error.message || error}. Your workspace was not changed.`, true);
+    toast('Backup export failed. Your workspace remains unchanged.', 'error');
+  }
 }
 async function copyBackup() {
-  const text=JSON.stringify(state,null,2);
-  try { await navigator.clipboard.writeText(text);toast('Backup JSON copied.'); }
-  catch { openModal({title:'Copy backup JSON',subtitle:'Clipboard access was not available. Select and copy the text below.',content:`<textarea rows="12" readonly style="width:100%;background:var(--surface-2);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:10px">${e(text)}</textarea>`}); }
+  try {
+    if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      const blob = new Blob(jsonStringChunks(state), { type: 'text/plain' });
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+      toast('Backup JSON copied.');
+      return;
+    }
+    const text = [...jsonStringChunks(state)].join('');
+    await navigator.clipboard.writeText(text);
+    toast('Backup JSON copied.');
+  } catch (error) {
+    toast(`Clipboard backup is unavailable for this browser or workspace size. Use Download JSON backup instead. ${error.message || ''}`.trim(), 'error');
+  }
 }
 function importBackup() { $('#import-file')?.click(); }
-async function handleImport(file) {
-  if(!file)return;
-  try {
-    const parsed=JSON.parse(await file.text());const imported=normaliseState(parsed);
-    confirmDialog({title:'Replace local workspace?',message:'Import replaces all current XENLYF records and settings in this browser. Export the current workspace first if you need to keep it.',confirmLabel:'Replace data',destructive:true,onConfirm:async()=>{state=imported;page='today';state.ui.activePage='today';await persist();toast('Backup restored successfully.');}});
-  } catch(error) { toast(`Import rejected: ${error.message}`,'error'); }
-  $('#import-file').value='';
+
+function validateBackupInWorker(file) {
+  if (typeof Worker === 'undefined') {
+    return readAndNormalizeBackup(file, progress => {
+      const messages = {
+        reading: `Reading backup (${formatBackupSize(file.size)})…`,
+        parsing: 'Reading complete. Parsing JSON…',
+        validating: 'Checking workspace records and relationships…',
+      };
+      setBackupStatus(messages[progress.stage] || 'Validating backup…');
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    let worker;
+    try { worker = new Worker(new URL('./backup-worker.js', import.meta.url), { type: 'module' }); }
+    catch (error) { reject(new Error(`The background import worker could not start: ${error.message || error}`)); return; }
+    const finish = () => worker.terminate();
+    worker.onmessage = event => {
+      const message = event.data || {};
+      if (message.type === 'progress') {
+        const copy = {
+          reading: `Reading backup (${formatBackupSize(file.size)}) in the background…`,
+          parsing: 'Reading complete. Parsing JSON in the background…',
+          validating: 'Checking records and cross-references in the background…',
+        };
+        setBackupStatus(copy[message.stage] || 'Validating backup…');
+        return;
+      }
+      finish();
+      if (message.type === 'success') resolve(message.result);
+      else reject(new Error(message.message || 'The backup could not be validated.'));
+    };
+    worker.onerror = event => {
+      finish();
+      reject(new Error(event.message || 'The background import worker failed. The existing workspace was not changed.'));
+    };
+    worker.onmessageerror = () => {
+      finish();
+      reject(new Error('The validated backup could not be transferred from the import worker. The existing workspace was not changed.'));
+    };
+    try { worker.postMessage({ file }); }
+    catch (error) { finish(); reject(new Error(`The backup could not be sent to the import worker: ${error.message || error}`)); }
+  });
 }
 
+function countBackupRecords(imported) {
+  return Object.values(imported).reduce((total, value) => total + (Array.isArray(value) ? value.length : 0), 0);
+}
+
+async function handleImport(file) {
+  if (!file) return;
+  try {
+    if (!Number.isFinite(Number(file.size)) || Number(file.size) <= 0) {
+      throw new Error('The selected backup is empty or its size could not be read.');
+    }
+    setBackupStatus(`Preparing to read ${formatBackupSize(file.size)}. Your current workspace will not be changed during validation.`);
+    const result = await validateBackupInWorker(file);
+    const imported = result.state;
+    const recordCount = result.recordCount ?? countBackupRecords(imported);
+    const collectionSummary = result.collectionSummary || '';
+    setBackupStatus(`Backup validated: ${recordCount.toLocaleString()} records (${formatBackupSize(file.size)}). Review the replacement details before continuing.`);
+    confirmDialog({
+      title: 'Replace local workspace?',
+      message: `The ${formatBackupSize(file.size)} backup passed JSON and workspace validation and contains ${recordCount.toLocaleString()} saved records${collectionSummary ? ` (${collectionSummary})` : ''}. Import replaces all current XENLYF records and settings in this browser. The existing workspace stays active unless the imported data is successfully saved. Export the current workspace separately if you need to keep both copies.`,
+      confirmLabel: 'Validate & restore', destructive: true,
+      onConfirm: async () => {
+        const restored = { ...imported, ui: { ...imported.ui, activePage: 'today' } };
+        setBackupStatus('Saving the validated workspace… The current workspace remains active until this save commits.');
+        // Commit the replacement before swapping the in-memory state. An
+        // IndexedDB quota/transaction/conflict failure therefore leaves the
+        // currently loaded workspace untouched.
+        let saveResult;
+        try {
+          saveResult = await commitBackupAfterSave(restored, nextState => {
+            saveQueue = saveQueue.catch(() => {}).then(() => saveState(nextState));
+            return saveQueue;
+          }, nextState => {
+            state = nextState;
+            page = 'today';
+          });
+        } catch (error) {
+          setBackupStatus(`Restore was not committed: ${error.message || error}. The current workspace remains active.`, true);
+          throw error;
+        }
+        setFormatPreferences(state.settings);
+        render();
+        if (saveResult?.storage === 'localStorage') {
+          toast('Backup restored using browser fallback storage. Export another copy and verify browser storage availability.', 'error');
+        } else {
+          toast(`Backup restored successfully (${formatBackupSize(file.size)}).`);
+        }
+      },
+    });
+  } catch (error) {
+    setBackupStatus(`Import rejected: ${error.message || error}. Your current workspace was not changed.`, true);
+    toast(`Import rejected: ${error.message || error}`, 'error');
+  } finally {
+    const picker = $('#import-file');
+    if (picker) picker.value = '';
+  }
+}
 function toggleMilestone(goalId,index) {
   const g=state.goals.find(x=>x.id===goalId);if(!g||!g.milestones?.[index])return;g.milestones[index].done=!g.milestones[index].done;persist();
 }
@@ -890,9 +1171,77 @@ async function handleAction(action) {
   if(action==='onboarding-skip') { state.ui.onboardingDismissed=true;state.ui.onboardingStarted=false;state.ui.onboardingStep=0;await persist({rerender:false});closeModal();toast('Setup skipped. You can start the guided setup again from Guide & help.');return; }
   if(action==='new-subject') return subjectForm();
   if(action.startsWith('edit-subject:')) return subjectForm(subject(action.split(':')[1]));
-  if(action.startsWith('delete-subject:')) {const id=action.split(':')[1];const item=subject(id);if(!item)return;return confirmDialog({title:'Delete subject and its learning records?',message:`This removes ${item.name}, its chapters and lectures, subject-specific test results, and its link to any multi-subject exams. Exams with other subjects will remain. Export a backup first if you need to keep these records.`,confirmLabel:'Delete subject',destructive:true,onConfirm:async()=>{const chapterIds=state.chapters.filter(x=>x.subjectId===id).map(x=>x.id);const lectureIds=state.lectures.filter(x=>chapterIds.includes(x.chapterId)).map(x=>x.id);state.subjects=state.subjects.filter(x=>x.id!==id);state.chapters=state.chapters.filter(x=>!chapterIds.includes(x.id));state.chapterExamMappings=state.chapterExamMappings.filter(x=>!chapterIds.includes(x.chapterId));state.lectures=state.lectures.filter(x=>!lectureIds.includes(x.id));state.recalls=state.recalls.filter(x=>!lectureIds.includes(x.lectureId));state.reviews=state.reviews.filter(x=>!lectureIds.includes(x.lectureId));state.practices=state.practices.filter(x=>x.subjectId!==id&&!lectureIds.includes(x.lectureId));const examRecords=detachSubjectFromExams(id,state.exams,state.testResults);state.exams=examRecords.exams;state.testResults=examRecords.testResults;await persist();toast('Subject deleted. Multi-subject exams with other subjects were kept.');}});}
-  if(action.startsWith('delete-chapter:')) {const id=action.split(':')[1];const item=chapter(id);if(!item)return;return confirmDialog({title:'Delete chapter?',message:`This removes ${item.name}, its lectures, and all associated recall, review, and question-practice records.`,confirmLabel:'Delete chapter',destructive:true,onConfirm:async()=>{const lectureIds=state.lectures.filter(x=>x.chapterId===id).map(x=>x.id);state.chapters=state.chapters.filter(x=>x.id!==id);state.chapterExamMappings=state.chapterExamMappings.filter(x=>x.chapterId!==id);state.lectures=state.lectures.filter(x=>x.chapterId!==id);state.recalls=state.recalls.filter(x=>!lectureIds.includes(x.lectureId));state.reviews=state.reviews.filter(x=>!lectureIds.includes(x.lectureId));state.practices=state.practices.filter(x=>x.chapterId!==id&&!lectureIds.includes(x.lectureId));await persist();toast('Chapter deleted.');}});}
-  if(action.startsWith('delete-lecture:')) {const id=action.split(':')[1];const item=lecture(id);if(!item)return;return confirmDialog({title:'Delete lecture?',message:`This removes ${item.title} and its recall, review, and question-practice history.`,confirmLabel:'Delete lecture',destructive:true,onConfirm:async()=>{state.lectures=state.lectures.filter(x=>x.id!==id);state.recalls=state.recalls.filter(x=>x.lectureId!==id);state.reviews=state.reviews.filter(x=>x.lectureId!==id);state.practices=state.practices.filter(x=>x.lectureId!==id);await persist();toast('Lecture deleted.');}});}
+  if (action.startsWith('delete-subject:')) {
+    const id = action.split(':')[1];
+    const item = subject(id);
+    if (!item) return;
+    return confirmDialog({
+      title: 'Delete subject and its learning records?',
+      message: `This removes ${item.name}, its chapters and lectures, subject-specific test results, and its link to any multi-subject exams. Exams with other subjects will remain. Existing Planner tasks and saved study sessions will be kept, but their links to this subject will be removed. Export a backup first if you need to keep these records.`,
+      confirmLabel: 'Delete subject', destructive: true,
+      onConfirm: async () => {
+        const chapterIds = state.chapters.filter(x => x.subjectId === id).map(x => x.id);
+        const lectureIds = state.lectures.filter(x => chapterIds.includes(x.chapterId)).map(x => x.id);
+        const reviewIds = state.reviews.filter(x => lectureIds.includes(x.lectureId)).map(x => x.id);
+        state.subjects = state.subjects.filter(x => x.id !== id);
+        state.chapters = state.chapters.filter(x => !chapterIds.includes(x.id));
+        state.chapterExamMappings = state.chapterExamMappings.filter(x => !chapterIds.includes(x.chapterId));
+        state.lectures = state.lectures.filter(x => !lectureIds.includes(x.id));
+        state.recalls = state.recalls.filter(x => !lectureIds.includes(x.lectureId));
+        state.reviews = state.reviews.filter(x => !lectureIds.includes(x.lectureId));
+        state.practices = state.practices.filter(x => x.subjectId !== id && !lectureIds.includes(x.lectureId));
+        detachDeletedLearningLinks(state, { subjectId: id, chapterIds, lectureIds, reviewIds });
+        const examRecords = detachSubjectFromExams(id, state.exams, state.testResults);
+        state.exams = examRecords.exams;
+        state.testResults = examRecords.testResults;
+        await persist();
+        toast('Subject deleted. Existing tasks and study-time history were preserved without stale learning links.');
+      },
+    });
+  }
+  if (action.startsWith('delete-chapter:')) {
+    const id = action.split(':')[1];
+    const item = chapter(id);
+    if (!item) return;
+    return confirmDialog({
+      title: 'Delete chapter?',
+      message: `This removes ${item.name}, its lectures, and all associated recall, review, and question-practice records. Existing tasks and saved study sessions will be kept, but links to this chapter and its lectures will be removed.`,
+      confirmLabel: 'Delete chapter', destructive: true,
+      onConfirm: async () => {
+        const lectureIds = state.lectures.filter(x => x.chapterId === id).map(x => x.id);
+        const reviewIds = state.reviews.filter(x => lectureIds.includes(x.lectureId)).map(x => x.id);
+        state.chapters = state.chapters.filter(x => x.id !== id);
+        state.chapterExamMappings = state.chapterExamMappings.filter(x => x.chapterId !== id);
+        state.lectures = state.lectures.filter(x => x.chapterId !== id);
+        state.recalls = state.recalls.filter(x => !lectureIds.includes(x.lectureId));
+        state.reviews = state.reviews.filter(x => !lectureIds.includes(x.lectureId));
+        state.practices = state.practices.filter(x => x.chapterId !== id && !lectureIds.includes(x.lectureId));
+        detachDeletedLearningLinks(state, { chapterIds: [id], lectureIds, reviewIds });
+        await persist();
+        toast('Chapter deleted. Existing tasks and study-time history were preserved without stale chapter links.');
+      },
+    });
+  }
+  if (action.startsWith('delete-lecture:')) {
+    const id = action.split(':')[1];
+    const item = lecture(id);
+    if (!item) return;
+    return confirmDialog({
+      title: 'Delete lecture?',
+      message: `This removes ${item.title} and its recall, review, and question-practice history. Existing Planner tasks and saved study sessions will be kept, but lecture and linked-review references will be removed.`,
+      confirmLabel: 'Delete lecture', destructive: true,
+      onConfirm: async () => {
+        const reviewIds = state.reviews.filter(x => x.lectureId === id).map(x => x.id);
+        state.lectures = state.lectures.filter(x => x.id !== id);
+        state.recalls = state.recalls.filter(x => x.lectureId !== id);
+        state.reviews = state.reviews.filter(x => x.lectureId !== id);
+        state.practices = state.practices.filter(x => x.lectureId !== id);
+        detachDeletedLearningLinks(state, { lectureIds: [id], reviewIds });
+        await persist();
+        toast('Lecture deleted. Existing tasks and study-time history were preserved without stale lecture links.');
+      },
+    });
+  }
   if(action.startsWith('new-chapter:')) return chapterForm(action.split(':')[1]);
   if(action.startsWith('edit-chapter:')) {const ch=chapter(action.split(':')[1]);return chapterForm(ch?.subjectId,ch);}
   if(action==='manage-academic-stages') return manageAcademicStages();
@@ -910,8 +1259,12 @@ async function handleAction(action) {
   if(action.startsWith('toggle-lecture:')) {const l=lecture(action.split(':')[1]);if(l){l.status=l.status==='completed'?'planned':'completed';l.completedAt=l.status==='completed'?todayKey():null;if(l.status==='completed'){const created=createInitialReviewSequence(state,l,l.completedAt);if(created.length)toast(`Lecture marked complete. ${created.length} initial review${created.length===1?'':'s'} scheduled.`);}await persist();if(l.status!=='completed')toast('Lecture reopened. Existing review history was kept.');}return;}
   if(action.startsWith('new-recall:')) return recallForm(action.split(':')[1]);
   if(action.startsWith('new-practice-lecture:')) return practiceForm({lectureId:action.split(':')[1]});
+  if(action.startsWith('new-practice-chapter:')) return practiceForm({chapterId:action.split(':')[1]});
   if(action==='new-practice') return practiceForm();
   if(action.startsWith('edit-practice:')) return practiceForm({existing:state.practices.find(item=>item.id===action.split(':')[1])});
+  if(action==='new-learning-resource') return learningResourceForm();
+  if(action.startsWith('edit-learning-resource:')) return learningResourceForm(state.learningResources.find(item=>item.id===action.split(':')[1]));
+  if(action.startsWith('delete-learning-resource:')) {const id=action.split(':')[1];const item=state.learningResources.find(resource=>resource.id===id);if(!item)return;return confirmDialog({title:'Delete learning resource?',message:`Remove “${item.title}” from your Learning workspace? The external source itself will not be changed.`,confirmLabel:'Delete resource',destructive:true,onConfirm:async()=>{state.learningResources=state.learningResources.filter(resource=>resource.id!==id);await persist();toast('Learning resource removed.');}});}
   if(action.startsWith('delete-practice:')) {const id=action.split(':')[1];return confirmDialog({title:'Delete practice record?',message:'Remove this question-practice record and its mistake classification?',confirmLabel:'Delete record',destructive:true,onConfirm:async()=>{state.practices=state.practices.filter(item=>item.id!==id);await persist();}});}
   if(action==='suggest-task-time') {const date=$('#field-date')?.value;const duration=Number($('#field-suggestDuration')?.value)||60;const slot=suggestNextTimeSlot(date,state.tasks,duration);if(!slot)return toast('No free slot of that length remains between 07:00 and 22:00. Try another day or a shorter block.','error');$('#field-startTime').value=slot.startTime;$('#field-endTime').value=slot.endTime;toast(`Suggested ${slot.startTime}–${slot.endTime}. You can still adjust it.`);return;}
   if(action==='new-task') return taskForm();
@@ -973,13 +1326,34 @@ async function handleAction(action) {
   if(action==='export-json') return downloadBackup();
   if(action==='copy-backup') return copyBackup();
   if(action==='import-json') return importBackup();
-  if(action==='ui-reset') return confirmDialog({title:'Reset interface preferences?',message:'This resets the theme and layout preferences only. Your learning records, tasks, goals, and reflections remain untouched.',confirmLabel:'Reset interface',onConfirm:async()=>{state.settings={theme:'system',reminders:false,reminderLeadMinutes:10,remindedTasks:[],compact:false,showWeekends:true,reviewDailyCapacity:22};await persist();toast('Interface preferences reset.');}});
-  if(action==='factory-reset') return confirmDialog({title:'Delete all XENLYF data?',message:'This permanently deletes all records stored by XENLYF in this browser, including learning records, sessions, tasks, goals, and reflections. Export a backup first if you may need it.',confirmLabel:'Delete everything',destructive:true,onConfirm:async()=>{await clearState();state=defaultState();page='today';await persist();toast('Workspace reset.');}});
-  if(action.startsWith('search-subject:')) {closeModal();await navigate('learning');return;}
-  if(action.startsWith('search-learning:')) {closeModal();await navigate('learning');return;}
+  if(action==='ui-reset') return confirmDialog({title:'Reset interface preferences?',message:'This resets appearance, date/time display, study targets, notification preferences and review capacity only. Your learning records, tasks, goals, and reflections remain untouched.',confirmLabel:'Reset interface',onConfirm:async()=>{state.settings={...defaultState().settings};await persist();updateLiveClock();toast('Interface preferences reset.');}});
+  if(action==='factory-reset') return confirmDialog({title:'Delete all XENLYF data?',message:'This permanently deletes all records stored by XENLYF in this browser, including learning records, sessions, tasks, goals, and reflections. Export a backup first if you may need it.',confirmLabel:'Delete everything',destructive:true,onConfirm:async()=>{await clearState();state=defaultState();page='today';await persist();updateLiveClock();toast('Workspace reset.');}});
+  if(action.startsWith('search-subject:') || action.startsWith('search-learning:')) {closeModal();await navigate('learning');return;}
+  if(action.startsWith('search-stage:')) {closeModal();await navigate('learning');manageAcademicStages();return;}
   if(action.startsWith('search-lecture:')) {const id=action.split(':')[1];closeModal();await navigate('learning');return lectureActions(id);}
+  if(action.startsWith('search-learning-resource:')) {const id=action.split(':')[1];const resource=state.learningResources.find(item=>item.id===id);closeModal();await navigate('learning');if(resource) return learningResourceForm(resource);return;}
   if(action.startsWith('search-task:')) {const t=state.tasks.find(x=>x.id===action.split(':')[1]);closeModal();return taskForm(t);}
-  if(action.startsWith('search-command:')) {closeModal();await navigate('command');return;}
+  if(action.startsWith('search-goal:')) {const goal=state.goals.find(item=>item.id===action.split(':')[1]);closeModal();await navigate('command');if(goal)goalForm('',goal);return;}
+  if(action.startsWith('search-exam:')) {const exam=state.exams.find(item=>item.id===action.split(':')[1]);closeModal();await navigate('learning');if(exam)examForm(exam);return;}
+  if(action.startsWith('search-weekly-goal:')) {closeModal();await navigate('planner');return;}
+  if(action.startsWith('search-habit:') || action.startsWith('search-vision:') || action.startsWith('search-reflection:')) {closeModal();await navigate('ritual');return;}
+  if(action.startsWith('search-observation:') || action.startsWith('search-problem:')) {closeModal();await navigate('problems');return;}
+  if(action.startsWith('search-review:')) {
+    const id=action.split(':')[1];const review=state.reviews.find(item=>item.id===id);closeModal();if(!review)return;
+    await navigate('reviews');if(!review.completedAt)return reviewCompleteForm(id);if(review.lectureId)return lectureHistory(review.lectureId);return;
+  }
+  if(action.startsWith('search-recall:')) {
+    const id=action.split(':')[1];const record=state.recalls.find(item=>item.id===id);closeModal();await navigate('learning');if(record?.lectureId)return lectureHistory(record.lectureId);return;
+  }
+  if(action.startsWith('search-practice:')) {
+    const id=action.split(':')[1];const record=state.practices.find(item=>item.id===id);closeModal();if(!record)return;
+    const linkedChapter=chapter(record.chapterId);const linkedLecture=lecture(record.lectureId);
+    return openModal({title:`Practice record · ${record.setName||'Question practice'}`,subtitle:[subject(record.subjectId||linkedChapter?.subjectId)?.name,linkedChapter?.name,linkedLecture?.title,record.date?formatDate(record.date):''].filter(Boolean).join(' · '),wide:true,content:`<div class="grid grid-2"><div class="metric"><div class="panel-kicker">Attempted</div><div class="metric-value">${Number(record.attempted)||0}</div></div><div class="metric"><div class="panel-kicker">Solved</div><div class="metric-value">${Number(record.solved)||0}</div></div></div><div class="reflection-item"><strong>Mistake category</strong><p>${e(record.mistakeCategory||'Not classified')}</p><strong>What went wrong</strong><p>${e(record.mistakeNotes||'Not recorded')}</p><strong>Correction</strong><p>${e(record.correction||'Not recorded')}</p>${record.source?`<strong>Source</strong><p>${e(record.source)}</p>`:''}${record.notes?`<strong>Notes</strong><p>${e(record.notes)}</p>`:''}${record.retryDate?`<strong>Retry date</strong><p>${formatDate(record.retryDate)}</p>`:''}</div>`});
+  }
+  if(action.startsWith('search-session:')) {closeModal();await navigate('study');return;}
+  if(action.startsWith('search-test-result:')) {
+    const id=action.split(':')[1];const result=state.testResults.find(item=>item.id===id);const exam=state.exams.find(item=>item.id===result?.examId);closeModal();await navigate('learning');if(exam)return handleAction(`view-tests:${exam.id}`);return;
+  }
 }
 
 document.addEventListener('click', async event => {
@@ -1020,17 +1394,35 @@ document.addEventListener('change', async event => {
     return;
   }
   if(target.matches('[data-setting]')){
-    const key=target.dataset.setting;const next=target.type==='checkbox'?target.checked:target.value;
-    if(key==='reminders'&&next&&'Notification' in window&&Notification.permission==='default'){
-      const permission=await Notification.requestPermission();
-      if(permission!=='granted'){target.checked=false;state.settings.reminders=false;await persist();toast('Browser notifications were not allowed. The preference remains off.','error');return;}
+    const key = target.dataset.setting;
+    let next = target.type === 'checkbox' ? target.checked : target.value;
+    if(['reminders','reviewNotifications'].includes(key) && next){
+      if(!('Notification' in window)){target.checked=false;toast('This browser does not support notifications.','error');return;}
+      if(Notification.permission==='default'){
+        const permission=await Notification.requestPermission();
+        if(permission!=='granted'){target.checked=false;state.settings[key]=false;await persist();toast('Browser notifications were not allowed. The preference remains off.','error');return;}
+      } else if(Notification.permission!=='granted'){
+        target.checked=false;state.settings[key]=false;await persist();toast('Notifications are blocked by the browser. Allow them in site settings, then try again.','error');return;
+      }
     }
-    if(key==='reminders'&&next&&!('Notification' in window)){target.checked=false;toast('This browser does not support notifications.','error');return;}
     if(key==='reminderLead'){
       if(next==='custom'){const box=$('#reminder-custom');if(box){box.hidden=false;box.focus();}return;}
       state.settings.reminderLeadMinutes=Number(next);await persist();toast('Reminder lead time saved.');return;
     }
-    state.settings[key]=next;await persist();toast('Preference saved.');return;
+    if(key==='dailyStudyGoalMinutes' || key==='weeklyStudyGoalMinutes'){
+      const max=key==='dailyStudyGoalMinutes'?1440:10080;
+      const value=String(next).trim()===''?0:Number(next);
+      if(!Number.isInteger(value)||value<0||value>max){target.focus();toast(`Enter a whole number from 0 to ${max} minutes. Use 0 to disable this target.`,'error');return;}
+      next=value;
+    }
+    if(['dateFormat','timeFormat','weekStartsOn'].includes(key)){
+      const allowed={dateFormat:['system','dmy','mdy','iso'],timeFormat:['system','12h','24h'],weekStartsOn:['monday','sunday']};
+      if(!allowed[key].includes(String(next)))return toast('Choose a valid display preference.','error');
+    }
+    state.settings[key]=next;
+    await persist();
+    if(['dateFormat','timeFormat','weekStartsOn'].includes(key)){setFormatPreferences(state.settings);updateLiveClock();render();}
+    toast('Preference saved.');return;
   }
   if(target.id==='reminder-custom'){
     const n=Math.round(Number(target.value));
@@ -1046,10 +1438,26 @@ document.addEventListener('change', async event => {
   if(target.matches('[data-action^="toggle-milestone:"]')){const [gid,index]=target.dataset.action.split(':').slice(1);const g=state.goals.find(x=>x.id===gid);if(g?.milestones?.[Number(index)]){g.milestones[Number(index)].done=target.checked;await persist();}return;}
 });
 
+let navigationShortcutPending = false;
+let navigationShortcutTimer = 0;
+const navigationShortcuts = { t:'today', l:'learning', s:'study', r:'reviews', p:'planner', c:'recovery', v:'ritual', m:'command', h:'guide', x:'settings' };
 document.addEventListener('keydown', event => {
+  const target = event.target;
+  const isEditing = Boolean(target?.matches?.('input, textarea, select, [contenteditable="true"]'));
+  const modalOpen = Boolean($('#overlay .modal'));
   if(event.key==='Escape'&&menuOpen){setMenuOpen(false);return;}
-  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();$('#global-search')?.focus();}
-  if(event.key==='Enter'&&event.target.id==='global-search'){event.preventDefault();searchWorkspace(event.target.value);}
+  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&!modalOpen){event.preventDefault();$('#global-search')?.focus();return;}
+  if(event.key==='/'&&!isEditing&&!modalOpen&&!event.altKey&&!event.ctrlKey&&!event.metaKey){event.preventDefault();$('#global-search')?.focus();return;}
+  if(event.key==='Enter'&&target?.id==='global-search'){event.preventDefault();searchWorkspace(target.value);return;}
+  if(isEditing||modalOpen||event.ctrlKey||event.metaKey||event.altKey) {navigationShortcutPending=false;clearTimeout(navigationShortcutTimer);return;}
+  if(navigationShortcutPending){
+    navigationShortcutPending=false;clearTimeout(navigationShortcutTimer);
+    const destination=navigationShortcuts[event.key.toLowerCase()];
+    if(destination){event.preventDefault();navigate(destination);}
+    else if(event.key.length===1) { const status=$('#shortcut-status'); if(status) status.textContent='Shortcut not recognized. Press G then T, L, S, R, P, C, V, M, H or X.'; }
+    return;
+  }
+  if(event.key.toLowerCase()==='g'&&!event.shiftKey){navigationShortcutPending=true;const status=$('#shortcut-status');if(status)status.textContent='Navigation shortcut: press T for Today, L for Learning, S for Study, R for Reviews, P for Planner, C for Recovery, V for Ritual, M for Command Centre, H for Guide, or X for Settings.';clearTimeout(navigationShortcutTimer);navigationShortcutTimer=setTimeout(()=>{navigationShortcutPending=false;},1200);}
 });
 
 
@@ -1194,7 +1602,8 @@ async function showSystemNotification(title, body) {
   } catch (error) { console.warn('Could not show notification:', error); return false; }
 }
 
-// Reminds only about Planner tasks that have a start time. Reviews are never reminded.
+// Reminds only about Planner tasks that have a start time. Reviews use a separate,
+// opt-in once-per-day summary while the app is open; they never trigger task alarms.
 async function checkTaskReminders() {
   if (!state?.settings?.reminders) return;
   const due = dueTaskReminders(state);
@@ -1203,7 +1612,7 @@ async function checkTaskReminders() {
   const keys = new Set((state.settings.remindedTasks || []).filter(k => k.split('|')[1] >= today));
   for (const { task, minutesLeft, key } of due) {
     keys.add(key);
-    const body = `${task.title} starts at ${task.startTime} (in ${minutesLeft} min).`;
+    const body = `${task.title} starts at ${formatTime(task.startTime)} (in ${minutesLeft} min).`;
     const shown = await showSystemNotification('XENLYF · Task starting soon', body);
     if (!shown) toast(body);
   }
@@ -1211,15 +1620,32 @@ async function checkTaskReminders() {
   await persist({ rerender: false });
 }
 
+async function checkReviewNotification() {
+  if (!state?.settings?.reviewNotifications || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const today = todayKey();
+  if (state.settings.reviewNoticeDate === today) return;
+  const due = dueReviews(state);
+  if (!due.length) return;
+  const overdue = due.filter(review => review.dueDate < today).length;
+  const body = `${due.length} review${due.length === 1 ? '' : 's'} due${overdue ? `, including ${overdue} overdue` : ''}. Open Reviews to retrieve and record recall.`;
+  const shown = await showSystemNotification('XENLYF · Reviews due', body);
+  // Mark the daily attempt even if the OS declined to display it, avoiding a
+  // notification loop every 20 seconds when the browser notification surface fails.
+  state.settings.reviewNoticeDate = today;
+  await persist({ rerender: false });
+  if (!shown && !document.hidden) toast(body);
+}
+
 function startTaskReminderLoop() {
   clearInterval(reminderTimer);
-  reminderTimer = setInterval(checkTaskReminders, 20000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkTaskReminders(); });
-  checkTaskReminders();
+  const check = () => { checkTaskReminders(); checkReviewNotification(); };
+  reminderTimer = setInterval(check, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+  check();
 }
 
 async function init() {
-  state=await loadState();page='today';state.ui.activePage='today';rebalanceAdaptiveReviews(state);
+  state=await loadState();setFormatPreferences(state.settings);page='today';state.ui.activePage='today';rebalanceAdaptiveReviews(state);
   if(state.timer?.running){state.timer.elapsedBeforeStart=currentTimerMs(state);state.timer.running=false;state.timer.startedAt=null;}
   document.body.innerHTML=renderShell(state,page);
   syncViewportLayout();

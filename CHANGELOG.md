@@ -1,4 +1,81 @@
+## 3.4.3 — Scalable backup and restore
+
+- Removed the fixed 20 MB JSON import ceiling. Large backups are read, parsed and normalized in a background module worker when supported.
+- Restore now persists the fully validated candidate workspace before changing the in-memory app state. Failed validation, storage quota, database conflict or transaction failure leaves the current workspace active.
+- Export JSON is serialized in bounded chunks. Browsers with the File System Access API stream directly to the selected file; other browsers use a chunked Blob fallback without a single giant intermediate JSON string.
+- Added progress/status messaging, record counts in the replacement confirmation and regression tests for backups larger than 20 MB.
+- Optimized prerequisite validation to use an ID map rather than repeatedly scanning the full chapter list.
+- Database schema remains version 6; no external runtime dependency or data migration was introduced.
+
+## 3.4.2 — Final quality, security and performance hardening
+
+- Closed generated-page accessibility gaps on Study, Reviews, Ritual and Problem Solving screens (labels for visible fields and meaningful names for icon-only actions).
+- Fixed backup Blob URL lifecycle: the download link is removed immediately, but its object URL is revoked after a 60-second grace period rather than synchronously after `.click()`.
+- Optimized global search to filter and rank on raw searchable fields before formatting details for the top results. Preserved searchable metadata such as task dates, categories, review dates, subjects, and investigation context.
+- Added `strict-origin-when-cross-origin` referrer policy.
+- Added Phase 7 quality tests for 11 populated page routes plus shell, accessibility markup, injection-safe rendering, unsafe URL rejection, backup-size/restore guards, CSP / metadata parity, and 5,000-record analytics/search scale.
+
 # Changelog
+
+## 3.4.1 — Settings, global search and accessibility completion
+- Added persisted date formats (system, DMY, MDY, ISO), 12 / 24-hour clock preferences and Monday / Sunday week boundaries. The chosen week boundary is shared by weekly views, targets, analytics and the Planner repeat-week action.
+- Added optional daily and weekly study-time targets based only on saved session duration. Targets are visible in Today / Study, bounded to realistic minute ranges, and disabled at zero; no unsaved timer time is counted.
+- Added an optional once-per-day due-review notification summary while XENLYF is open, using actual due reviews and browser notification permission. Existing timed Planner reminders remain separate. These are not background alarms or guaranteed push notifications.
+- Expanded global search across Learning structure and resources, reviews, recall records, practice attempts, saved study sessions, practice-test results, Planner tasks, exams, long-term / weekly goals, reflections, routines, data drops and investigations. Search checks relevant notes, descriptions and record metadata; result actions open the corresponding workspace or record context.
+- Added keyboard search access (Ctrl/Cmd+K and /), documented G-then-key navigation shortcuts, active-page semantics, screen-reader status announcements for shortcut guidance, accessible names for settings toggles, and consistent focus return to page content after navigation.
+- Applied selected date / time formats across task and search result labels; the Reviews calendar and Planner repeat-week action now honor the configured first day of week.
+- Updated the Guide, release checks and test coverage. Storage schema remains version 6; no data migration, new dependency, external API or cloud service is introduced.
+
+## 3.4.0 — Evidence-led analytics and productivity intelligence
+- Added pure, deterministic analytics for rolling study-time windows, immediately preceding-period comparison, active study days, daily series, subject allocation and activity allocation. Invalid dates and non-positive / non-finite saved durations are excluded from totals.
+- Added planned-versus-actual time comparison for timed Planner tasks that have at least one saved study session explicitly linked to the task. Unmatched timed tasks are reported separately and are not treated as zero actual time.
+- Added rolling 28-day task-completion trends with archived / skipped tasks excluded, and user-defined numeric or milestone goal progress without combining unlike units into a single score.
+- Added 28-day practice and recall evidence, including attempted / solved counts, mistake categories and a distribution of Again / Hard / Good / Easy recall ratings. Lecture coverage remains based only on Known-total chapters.
+- Added 90-day subject-level practice-test averages and first-to-latest percentage-point change. Trends appear only within each subject and are not normalized for differences in test difficulty.
+- Added up to five explainable next-step recommendations based on overdue tasks, overdue reviews, upcoming Planner time overlaps, tasks due in the next three days, conservative weak-topic evidence, outstanding dated practice retries, upcoming exams and measurable goal deadlines. Nothing is automatically rescheduled or completed.
+- Blank numeric goal values remain unmeasured, and only explicit boolean completion flags count toward task and milestone progress.
+- Expanded the Study workspace and Guide documentation with analytics, limitations and evidence boundaries. Added a dedicated Phase 5 test suite for period boundaries, bad records, subject/activity allocation, plan/actual matching, execution rates, practice / recall outcomes, goal progress and recommendation rules.
+- Updated app, package, manifest and service-worker cache identifiers to 3.4.0. Database schema remains version 6; no migration or new runtime dependency is required.
+
+## 3.3.9 — Connected Today, Planner and Recovery operations
+- Today now previews overdue tasks and reviews that need a decision, shows actual saved study sessions and duration, and surfaces the user's recorded daily Ritual intention and priorities. No numeric study target is invented where none is configured.
+- Planner keeps an overdue-work summary visible independently of the selected week, so tasks dated before the displayed seven-day window are not hidden when navigating between weeks.
+- Recovery orders missed tasks by assigned priority, then age. Each task receives an optional lighter-date hint based on existing open commitments, unplanned reviews and scheduled minutes.
+- Rescheduling a missed task defaults to a lighter date in a seven-day window. The date and any retained time block remain editable; confirmation is always required and no task is moved automatically.
+- Deferring an overdue review also offers a workload-aware date within the linked exam boundary. Every active Planner block linked to that review moves with it; conflicting time blocks become flexible rather than double-booking.
+- Recovery history now includes rescheduled work, with original missed date, number of reschedules and subsequent completion state, alongside split and intentionally skipped tasks.
+- Fixed review-to-Planner relinking so intentionally skipped / archived review tasks are not mistaken for active Planner blocks. Completing a review updates only non-archived linked tasks; skipped history remains preserved.
+- Added a Phase 4 operations test suite covering priority order, workload-aware date suggestions, no implicit rollover, Today saved-session and Ritual data, Planner backlog visibility, reschedule history and archived review-task handling.
+- Storage schema remains version 6. No new dependency, remote API, automatic task completion, or automatic backlog rollover was introduced.
+
+
+## 3.3.8 — Evidence-led Learning and Revision
+
+- Added a Learning Resources library. Users can save HTTP/HTTPS links against a subject, chapter or lecture, categorize the resource (article, video, PDF, course or other), and add usage notes. Resources are part of JSON backups and are removed with deliberately deleted linked learning records.
+- Added visible prerequisite readiness. Known-total prerequisites require the planned lecture total to be completed; Unknown/Flexible prerequisites require at least one lecture record and completion of all recorded lectures. These indicators do not lock or restrict chapters.
+- Added deterministic subject-specific study prompts for Mathematics, Physics, Chemistry, Biology and English, with a general fallback for other subjects.
+- Added a Learning priorities panel from user-entered evidence: low question accuracy requires at least five attempts and 60% or lower accuracy; repeated mistake patterns require at least two matching records; weak recall requires at least two recent ratings averaging Again/Hard. Overdue reviews remain a separate priority.
+- Added lecture-level FSRS-7 difficulty, stability and lapse context, and chapter-level average FSRS difficulty. Difficulty is shown as context, not a mastery score, and does not by itself trigger a weak-topic recommendation.
+- Added global search coverage for learning resource titles and expanded the Guide / README with new workflows and signal limitations.
+- Added a dedicated Phase 3 test suite for prerequisite completion, thresholds, review priority, URL validation, resource relationships, cleanup and Learning view rendering. Storage schema remains version 6; backups without the new collection default to an empty resource list.
+- Updated app, manifest, package, settings version and service-worker cache identifiers to 3.3.8.
+
+## 3.3.6 — Phase 1 audit and data-integrity fixes
+
+- Fixed a same-tab IndexedDB revision-token defect: after a successful save, the active tab now advances its observed revision, so the next consecutive save is not incorrectly rejected as a stale-tab write. Added a regression test for consecutive saves without a reload.
+- Prevented orphaned Planner and Study Time relationships after deleting a subject, chapter or lecture. Related tasks, saved sessions and the active timer are detached from deleted learning / review records while the task and study-time history itself is preserved.
+- Strengthened imported-workspace normalization for critical relationships: chapter ownership, lecture ownership, prerequisite references and cycles, examination subject links, practice-result exam/subject links, and task/session references. Canonicalized selected profile, onboarding, settings and timer values to avoid truthy string values or stale IDs producing invalid state.
+- Added a 20 MB limit for JSON backup imports and ensures validation/normalization happens before asking the user to replace the current workspace. Import errors clear the file input so the same file can be selected again.
+- Updated the in-app Settings / Guide and README with the import limit and relationship-validation behavior. Added a Phase 1 audit record and expanded regression coverage. No storage-schema migration is required.
+
+## 3.3.5 — Safer cross-tab saves and accessible dialogs
+
+- Added an atomic IndexedDB read/check/write transaction that rejects a save when another tab has advanced the workspace revision since this tab loaded it. The rejected tab receives explicit instructions to export unsaved edits, close the stale tab and reload.
+- Hardened storage fallback behavior: localStorage fallback is used when the browser does not expose IndexedDB; when IndexedDB exists but cannot be read or safely written, XENLYF refuses to trust or write a fallback copy that could mask a newer primary record. Fallback-only browsers are explicitly documented as lacking the same atomic multi-tab guard.
+- Factory reset now writes a timestamped tombstone rather than deleting the revision, blocking stale tabs from recreating cleared data. A partially written reset keeps the tab on its old revision so it cannot continue saving stale in-memory state.
+- Close a late IndexedDB connection if an open request reports `blocked` before it later succeeds, avoiding a connection leak that could block future upgrades.
+- Added a keyboard skip-to-main-content link and `aria-current` state to active navigation items. Dialogs now keep keyboard focus within the active modal, close with Escape, make the background inert while open, prevent background scrolling and restore focus to the invoking control when closed.
+- Updated Guide, README, automated persistence/build checks, package/app version and service-worker cache identifier to 3.3.5. No database schema migration is required.
 
 ## 3.3.4 — Missed task and review recovery
 
@@ -72,6 +149,15 @@
 - Updated Guide & Help navigation instructions, version metadata and the service-worker cache. No data model or storage migration.
 
 # Changelog
+
+## 3.4.1 — Settings, global search and accessibility completion
+- Added persisted date formats (system, DMY, MDY, ISO), 12 / 24-hour clock preferences and Monday / Sunday week boundaries. The chosen week boundary is shared by weekly views, targets, analytics and the Planner repeat-week action.
+- Added optional daily and weekly study-time targets based only on saved session duration. Targets are visible in Today / Study, bounded to realistic minute ranges, and disabled at zero; no unsaved timer time is counted.
+- Added an optional once-per-day due-review notification summary while XENLYF is open, using actual due reviews and browser notification permission. Existing timed Planner reminders remain separate. These are not background alarms or guaranteed push notifications.
+- Expanded global search across Learning structure and resources, reviews, recall records, practice attempts, saved study sessions, practice-test results, Planner tasks, exams, long-term / weekly goals, reflections, routines, data drops and investigations. Search checks relevant notes, descriptions and record metadata; result actions open the corresponding workspace or record context.
+- Added keyboard search access (Ctrl/Cmd+K and /), documented G-then-key navigation shortcuts, active-page semantics, screen-reader status announcements for shortcut guidance, accessible names for settings toggles, and consistent focus return to page content after navigation.
+- Applied selected date / time formats across task and search result labels; the Reviews calendar and Planner repeat-week action now honor the configured first day of week.
+- Updated the Guide, release checks and test coverage. Storage schema remains version 6; no data migration, new dependency, external API or cloud service is introduced.
 
 ## 3.3.4 — Missed task and review recovery
 
@@ -173,6 +259,15 @@
 
 # Changelog
 
+## 3.4.1 — Settings, global search and accessibility completion
+- Added persisted date formats (system, DMY, MDY, ISO), 12 / 24-hour clock preferences and Monday / Sunday week boundaries. The chosen week boundary is shared by weekly views, targets, analytics and the Planner repeat-week action.
+- Added optional daily and weekly study-time targets based only on saved session duration. Targets are visible in Today / Study, bounded to realistic minute ranges, and disabled at zero; no unsaved timer time is counted.
+- Added an optional once-per-day due-review notification summary while XENLYF is open, using actual due reviews and browser notification permission. Existing timed Planner reminders remain separate. These are not background alarms or guaranteed push notifications.
+- Expanded global search across Learning structure and resources, reviews, recall records, practice attempts, saved study sessions, practice-test results, Planner tasks, exams, long-term / weekly goals, reflections, routines, data drops and investigations. Search checks relevant notes, descriptions and record metadata; result actions open the corresponding workspace or record context.
+- Added keyboard search access (Ctrl/Cmd+K and /), documented G-then-key navigation shortcuts, active-page semantics, screen-reader status announcements for shortcut guidance, accessible names for settings toggles, and consistent focus return to page content after navigation.
+- Applied selected date / time formats across task and search result labels; the Reviews calendar and Planner repeat-week action now honor the configured first day of week.
+- Updated the Guide, release checks and test coverage. Storage schema remains version 6; no data migration, new dependency, external API or cloud service is introduced.
+
 ## 3.3.4 — Missed task and review recovery
 
 - Added a dedicated Recovery workspace for incomplete Planner tasks whose dates have passed and retrieval reviews that remain overdue.
@@ -215,3 +310,12 @@
 - Added mobile header sizing rules so the search field and actions fit without horizontal cropping.
 - Constrained the app shell and main content to the available width while keeping wide data tables horizontally scrollable inside their own containers.
 - No storage-schema change; user data remains compatible.
+
+## 3.3.7 — Unified UI and responsive design system
+
+- Established a consistent application-wide visual language for the light theme: quieter sage surfaces, stronger text hierarchy, unified border and radius tokens, more legible control sizing, and restrained surface elevation.
+- Refined the persistent sidebar, active navigation state, brand lockup, sticky translucent top bar, global search, page headers, buttons, panels, dashboard metrics, Learning records, forms, tables, calendars, analytics cards, settings rows, dialogs and toasts.
+- Improved small-screen ergonomics while preserving the established drawer and quick-navigation behavior. The mobile dock is now a floating, safe-area-aware navigation surface; headers, actions, forms, cards, review rows and dialogs use narrow-width layouts.
+- Preserved all existing theme choices, including the operating-system theme. The system dark-mode token override is repeated after the refreshed light tokens so dark system preference is not accidentally reset to light.
+- Updated the application, settings version display, manifest theme metadata and service-worker cache identifier to 3.3.7. The storage schema and persisted data format are unchanged.
+- Added build assertions for design tokens, responsive breakpoints, mobile dock styling and system-theme retention. Automated tests remain source / logic tests; full device, screen-reader and performance validation are still separate release gates.

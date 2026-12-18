@@ -1,4 +1,47 @@
-# XENLYF 3.3.4
+# XENLYF 3.4.3
+
+## 3.4.3 — Scalable backup and restore
+
+- Removed the fixed 20 MB import ceiling. JSON backups are read and normalized in a module worker when available, keeping parsing and relationship validation off the main UI thread.
+- Restore is transactional at the application level: the candidate workspace is saved first, and the in-memory workspace is only replaced after the persistence operation succeeds. Validation, quota, blocked-database and save failures leave the current app state active.
+- Export serialization is chunked. Browsers with the File System Access API stream the JSON directly to the selected file; other browsers use a chunked Blob download without first creating one workspace-sized JSON string.
+- Added progress/status feedback, record counts in the confirmation, and regression coverage with a backup larger than 20 MB.
+- Large imports still require enough memory for JSON parsing/normalization and enough browser storage quota to commit the restored workspace. Browsers without direct-to-file export support may need memory proportional to the backup size for the download Blob.
+
+## 3.4.2 — Final quality, security and performance hardening
+
+- Improved generated-page accessibility labels for Study timer selectors, daily Ritual fields, icon-only routine / vision / investigation actions, and Reviews calendar navigation.
+- Backup download object URLs are now retained briefly after the browser click so slower download handlers can safely consume the Blob URL.
+- Global search filters using raw searchable fields and formats display details only for the capped result set. A 5,000-task synthetic search completed in ~20 ms in the release QA run, compared with ~1.25 s before this optimization.
+- Added a strict-origin-when-cross-origin referrer policy while preserving the existing restrictive Content Security Policy.
+- Added a populated-route markup QA suite that checks accessible names, duplicate IDs, new-tab link safety, untrusted text escaping, backup guards, release metadata and scale behavior.
+
+Database schema remains version 6. No new runtime dependencies, external APIs or data migrations were introduced.
+
+# XENLYF 3.4.1
+
+## 3.4.1 — Settings, global search and accessibility completion
+
+Phase 6 adds configurable date and time display, first-day-of-week preferences, optional daily / weekly saved-study targets, a daily due-review notification summary, and expanded global search across Learning, Reviews, Study Time, Planner, Ritual and Problem Solving records. Keyboard access, screen-reader shortcut announcements, accessible control names and shared week-boundary behavior are improved. The Guide and release tests describe browser-notification limits and the exact data boundaries.
+
+No database migration or new runtime dependency is required. The storage schema remains version 6.
+
+## 3.4.0 — Evidence-led analytics and productivity intelligence
+
+The Study workspace now includes a rolling 28-day analytics layer: saved study time by subject and activity, question-practice outcomes and mistake categories, recall-rating distribution, four-week task completion, user-defined goal progress, and subject-level practice-test trends. The previous seven-day study-time comparison uses the immediately preceding seven-day window. Planned-versus-actual study time is calculated only for timed Planner tasks that have saved sessions linked to them; timed tasks without linked sessions are displayed separately, not treated as zero actual study. Recommendations are rule-based and explainable: overdue work and reviews, overlapping upcoming time blocks, tasks due in the next three days, existing weak-topic evidence, dated practice retries, upcoming exams and measurable goal deadlines. Weekly task buckets are rolling seven-day windows, not calendar weeks. Unlike goals and learning measures remain separate rather than being averaged into a fabricated overall score. Storage schema remains version 6.
+
+## 3.3.9 — Connected Today, Planner and Recovery operations
+
+Today previews missed tasks and overdue reviews that need a decision, shows actual saved sessions and study time, and surfaces the intention and priorities recorded in Daily Ritual. Planner keeps overdue work visible when browsing other weeks. Recovery orders missed tasks by assigned priority and age, suggests lighter dates from existing commitments, and records rescheduled / skipped / split history. Deferring a review offers a workload-aware date within its exam boundary and moves all active linked Planner blocks together. Rescheduling remains a deliberate user action; nothing is auto-completed or blindly moved to tomorrow.
+
+## 3.3.8 — Evidence-led Learning and Revision
+
+The 3.3.8 release adds a Learning Resources library linked to subjects, chapters and lectures; URL and relationship validation; visible prerequisite readiness; subject-specific study prompts; and a What deserves attention next panel based on conservative, explainable learning evidence. Lecture rows expose the FSRS-7 difficulty, stability and lapse context saved by actual review sessions. A new automated test suite covers these workflows. The existing database schema remains version 6; older backups without resources import with an empty resource collection.
+
+## 3.3.7 — Unified UI and responsive design system
+
+The 3.3.7 release refreshes the shared visual system across the existing workspaces: a quieter sage light palette, consistent typography and spacing, refined navigation and search, more consistent surfaces and controls, and improved form, table, dialog and dashboard presentation. Tablet and phone layouts have been tightened, and the mobile quick-navigation dock is now a floating surface with safe-area padding. Existing themes, routes, actions and saved records are preserved. This is a CSS-led presentation update; real-device visual QA and formal accessibility validation remain separate checks.
+
 ## Guided onboarding
 
 On a first visit with an empty workspace, XENLYF opens a six-screen wizard rather than presenting one long setup form:
@@ -21,7 +64,7 @@ A local-first personal operating system for structured learning, execution, refl
 
 ### Reliable records
 
-Every user action saves a state snapshot through a serial write queue. IndexedDB is the primary store; a timestamped localStorage fallback is used if IndexedDB is unavailable. XENLYF reports a save failure instead of silently showing an empty workspace when existing data cannot be read or both storage paths fail. A fallback warning is shown so the user can export a backup. This remains local browser storage, not cloud sync.
+Every user action saves a state snapshot through a serial write queue. IndexedDB is the primary store; when the browser does not expose IndexedDB, a timestamped localStorage fallback is used. Each tab records the last workspace revision it loaded, and an IndexedDB read/write transaction checks that revision before saving. If another tab has saved newer data, the stale save is rejected rather than overwriting it. Export any unsaved edits from the stale tab, close it, and reload. If the IndexedDB API exists but its read or write fails, XENLYF refuses to trust or write a fallback copy because the primary database may contain newer data that cannot be checked safely. This remains local browser storage, not cloud sync.
 
 ### Connected workflows
 
@@ -48,20 +91,20 @@ Then open <http://localhost:8000> in a modern browser. Keep the browser profile 
 
 ## What's included
 
-- **Today:** daily priorities, the next useful action, due reviews, upcoming exams and task execution. The Progress snapshot is the single place for progress statistics; Today does not repeat them in a second row of mini-stat cards.
-- **Learning:** Subject → Chapter → Lecture, with three chapter lecture-count modes (Known total, Unknown for now, and Flexible / no fixed total), notes, completion, and linked history.
+- **Today:** prioritized daily action, actual saved study sessions and time, saved Daily Ritual intention / priorities, due reviews, missed-work preview, upcoming exams and task execution. The Progress snapshot is the single place for rolling progress statistics; Today does not repeat them in a second row of mini-stat cards.
+- **Learning:** Subject → Chapter → Lecture, with three chapter lecture-count modes (Known total, Unknown for now, and Flexible / no fixed total), notes, completion, linked history, prerequisite readiness and subject-specific study method prompts. The Learning Resources library stores validated HTTP/HTTPS links at subject, chapter or lecture level. The evidence-led priorities panel uses explicit minimum sample thresholds rather than fabricated mastery scores.
 - **Active recall:** retrieval quality, attempts, remembered / forgotten concepts, and review scheduling.
 - **Question practice:** homework and extra questions, attempted / solved / remaining counts, time, important questions, and retry flags.
 - **Reviews:** same-day and next-day checks after a newly completed lecture, followed by FSRS-7 quality-based intervals, an adjustable daily adaptive queue capacity, recent-learning priority, exam-date boundaries, and a monthly calendar.
 - **Study time:** start, pause, resume, stop-and-save, manual sessions, optional subject / chapter / lecture links, and subject / activity summaries.
 - **Exams:** one examination with multiple learning areas, separate coverage per area, subject-specific practice-test results, and a Cross-exam Syllabus Matrix that links one canonical chapter to several exams with independent preparation coverage.
-- **Planner:** seven-day view, weekly outcomes, priorities, daily tasks, optional start/end time blocks, next-free-slot suggestions, overlap prevention, and advanced recurring schedules.
-- **Recovery:** resolve overdue tasks by rescheduling, splitting or intentionally skipping; recover overdue reviews by retrieving now or choosing a new date. Preserves missed dates, parent tasks and skip reasons.
+- **Planner:** seven-day view, weekly outcomes, priorities, daily tasks, optional start/end time blocks, next-free-slot suggestions, overlap prevention, advanced recurring schedules, and an overdue-work summary that remains visible while browsing other weeks.
+- **Recovery:** resolve overdue tasks by rescheduling, splitting or intentionally skipping; recover overdue reviews by retrieving now or choosing a workload-aware date. Preserves original missed dates, reschedule counts, parent tasks and skip reasons; suggestions are advisory and no backlog is automatically rolled forward.
 - **Ritual & vision:** morning intention, priorities, evening reflection, routines, daily principles, and vision milestones. It is reserved for daily direction and long-term ambitions; it does not contain data drops or problem investigations.
 - **Command Centre:** three compact areas—Wealth, Strength, and Intelligence—with expandable goal details, measurable milestones, and pillar-linked actions. Use Planner for dated work; use Command Centre for long-term direction.
 - **Problem solving:** the single home for recent data drops, behavioural observations, problem investigations, preventive measures, and an editable recovery script. Record observations from any life area here, then investigate repeated or consequential patterns.
 - **Guide & help:** an in-app manual explaining what each section does, what to enter, how workflows connect, and what is or is not automated.
-- **Settings:** system / light / dark / Dracula / Catppuccin / AMOLED themes, adjustable review capacity, JSON export / import, copy backup, interface reset, and factory reset.
+- **Settings:** system / light / dark / Dracula / Catppuccin / AMOLED themes; System / DMY / MDY / ISO date display; system / 12-hour / 24-hour time; Monday / Sunday week start; optional daily / weekly saved-study targets; Planner task reminders and daily due-review summary; adjustable review capacity; chunked JSON export / background-validated import with no fixed file-size cap; copy backup, interface reset and factory reset.
 
 
 ## Chapter lecture-count modes
@@ -127,10 +170,10 @@ There are no third-party runtime libraries or remote font dependencies.
 
 Use **Settings → Data portability → Download JSON backup** regularly. The backup contains workspace collections, preferences, and profile data. Keep a copy outside the browser.
 
-Use **Import from JSON file** to restore. The importer checks the top-level object, collection types, record shape, safe IDs, and duplicate IDs before replacing the current workspace. This is structural validation, not a full semantic audit of every possible relationship in a hand-edited backup.
+Use **Import from JSON file** to restore. Before showing the replacement confirmation, XENLYF normalizes the imported workspace and checks critical relationships including subject → chapter → lecture ownership, prerequisite references and cycles, exam → subject links, practice-result → exam links, and task / session references. Invalid or orphaned references are rejected or safely detached according to the record type. This is a defensive validation layer, not a guarantee that every arbitrary hand-edited field or business rule has been audited. There is no fixed import file-size cap. Large backups are validated in a background worker when supported, but parsing and local persistence still depend on available device memory and browser storage quota. If the final save fails, the current workspace remains active.
 
 - **Reset interface** clears interface preferences but retains study and personal records.
-- **Factory reset** deletes the local workspace after confirmation.
+- **Factory reset** clears the local workspace after confirmation. A timestamped reset marker is retained to prevent an older open tab from recreating the cleared data. If a learning record is deleted, linked Planner tasks, saved sessions and the active timer are detached from the deleted entity while their operational history (including saved duration) is retained.
 - Clearing browser site data, changing profiles, or changing the deployed origin can make this local workspace inaccessible. Export first.
 
 ## GitHub Pages deployment
@@ -146,7 +189,7 @@ The app uses relative asset paths and a relative PWA scope, so it can run from a
 ## Privacy and limitations
 
 - Data stays in the current browser profile and origin. There is no account, cloud sync, or automatic remote backup.
-- Task reminders (5 min, 10 min or a custom 1–180 min lead) fire only for Planner tasks that have a start time, and only while XENLYF is open in a tab or installed app. Reviews never trigger reminders. They are not guaranteed background alarms.
+- Planner task-start reminders (5 min, 10 min or a custom 1–180 min lead) apply to unfinished timed tasks and are checked while XENLYF is open / resumed. A separate optional due-review summary can notify once per local day when reviews are due and browser permission is granted. Neither feature is a background push service or guaranteed alarm; the review queue remains available in Today and Reviews regardless of notification settings.
 - FSRS-7 uses published default weights and a fixed 90% target; the app does not optimise those weights from personal review history.
 - Daily queue capacity is a soft load-balancing target for adaptive reviews. Reviews may exceed it when an exam deadline leaves no later pre-exam day.
 - The suggested time slot uses a general 07:00–22:00 window, not a personal calendar, and does not know external commitments.
@@ -210,26 +253,32 @@ XENLYF recalculates its viewport height after browser fullscreen changes, window
 - A linked review task cannot be completed with a generic checkbox. Use **Start review**, retrieve from memory, and submit a recall-quality rating. Completing that retrieval marks the linked Planner task complete.
 - Review-linked tasks are deliberately excluded from task-start notifications; the review queue itself remains visible in Today and Reviews.
 
+### Learning resources and topic readiness
+
+- Add a resource from Learning and attach it to a subject, chapter or lecture. HTTP and HTTPS URLs are accepted; executable and other non-web schemes are rejected. Resource records are included in JSON backups and removed when the linked learning record is intentionally deleted.
+- Prerequisite status is informative, not restrictive. For a Known-total chapter, all planned lectures must be marked complete; for Unknown / Flexible chapters, at least one recorded lecture must exist and all recorded lectures must be complete. Empty chapters are never inferred to be complete.
+- Each subject card offers a starting study method based on the subject name (Mathematics, Physics, Chemistry, Biology or English) and a general fallback for other subjects. Treat these as prompts, not mandatory curricula.
+
 ### Question practice → feedback
 
 - **Record practice** is available from Learning and from a lecture's action menu. Entries validate subject/chapter/lecture relationships and ensure solved questions do not exceed attempted questions.
 - Log an optional mistake category, what went wrong, a correction plan and a retry date. Selecting **Record retry** creates a new attempt linked to the original record; it does not overwrite the original.
-- Learning feedback reports recorded mistake categories, repeated chapter/category patterns (only after at least two records), recent solve-rate trends, retry queue items and linked retry outcomes. These are descriptive signals from the data you entered, not diagnoses or guaranteed predictors of exam performance.
+- Learning feedback reports recorded mistake categories, repeated chapter/category patterns (only after at least two records), recent solve-rate trends, retry queue items and linked retry outcomes. The new chapter signal summary flags low accuracy only after at least five question attempts, repeated mistakes after at least two matching records, and weak recall only after at least two recent ratings. These are descriptive signals from the data you entered, not diagnoses or guaranteed predictors of exam performance. FSRS difficulty is displayed separately as context.
 - When a practice retry is due and no spaced review is due, Today may recommend the retry as the next useful action.
 
 ### Save behaviour and recovery
 
-- Each save uses an immutable snapshot and is serialised so rapid successive edits do not all write a later mutable state. IndexedDB is the primary store; a localStorage fallback is used if IndexedDB cannot be opened or written.
-- When both storage paths fail, XENLYF reports that the change was not saved instead of silently claiming success or replacing existing data with an empty workspace. If fallback storage is used, the app warns you to export a JSON backup.
+- Each save uses an immutable snapshot and is serialised within the current tab. A successful save advances that tab's own revision token, so consecutive saves remain valid. IndexedDB is the primary store; an atomic revision check blocks stale writes from another tab.
+- When the browser does not provide IndexedDB, XENLYF uses timestamped localStorage fallback storage and warns you to export a JSON backup. If IndexedDB exists but cannot be read or safely written, XENLYF refuses to trust or overwrite a fallback copy that might hide newer primary data. The failed save is reported rather than silently claimed as successful. Fallback-only browsers do not have the same atomic multi-tab write guard; avoid editing one workspace in multiple tabs there.
 - Local browser storage is not a backup or cloud sync. Export JSON backups regularly and before replacing deployed files.
 
-## Task reminders (2.9.0)
+## Notifications and reminders
 
-Settings → Task reminders. Turn on, allow browser notifications, choose 5 minutes, 10 minutes or a custom lead time. Each unfinished Planner task with a start time is reminded once, shortly before its block starts. Automatic reviews are never reminded; add a Planner task if you want time reserved for them. If notification permission is denied, an in-app message is shown instead while the app is open.
+Settings → Notifications contains two separate controls. **Planner task reminders** notify for unfinished tasks with a start time, using a 5-minute, 10-minute or custom 1–180 minute lead. **Daily due-review summary** is optional and checks for due reviews at most once per local day while XENLYF is open or resumed; it requires browser notification permission. The review summary is not a background job, push notification or guaranteed alarm. If permission is denied, the review digest is not sent; due reviews remain visible in Today and Reviews.
 
 ## Help contents
 
-The help button in the top bar opens a table of contents. Guide & help also begins with a table of contents, a "How the review system works" section (FSRS-7 default parameters, 90% target retention) and a "Task reminders" section.
+The help button in the top bar opens a table of contents. Guide & help also explains the review system (FSRS-7 default parameters and 90% target retention), notifications, date / time / week preferences, global search and keyboard navigation.
 
 ## Study method guide (3.3.1)
 

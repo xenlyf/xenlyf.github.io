@@ -50,8 +50,9 @@ assert.deepEqual(legacy.settings.remindedTasks, []);
 const app = await readFile(new URL('../assets/js/app.js', import.meta.url), 'utf8');
 const views = await readFile(new URL('../assets/js/views.js', import.meta.url), 'utf8');
 const css = await readFile(new URL('../assets/css/app.css', import.meta.url), 'utf8');
-assert.ok(!app.includes('maybeNotifyDueReviews'), 'review notifications removed');
-assert.ok(!app.includes('Reviews due'), 'no review notification text');
+assert.ok(!app.includes('maybeNotifyDueReviews'), 'legacy review notification handler remains absent');
+assert.match(app, /function checkReviewNotification\(\)/, 'current daily review summary is implemented separately from task alarms');
+assert.match(views, /Daily due-review summary/);
 assert.ok(!app.includes('onboardFocus'), 'onboarding has no Current Focus field');
 assert.ok(!/Current focus/i.test(app), 'no Current focus label in app.js');
 assert.match(css, /body\.menu-open \.sidebar-toggle\s*\{[^}]*visibility:hidden/, 'topbar toggle hidden while mobile drawer is open');
@@ -60,7 +61,7 @@ assert.doesNotMatch(css, /close-icon-(desktop|mobile)/);
 
 // ---- Guide ----------------------------------------------------------------
 const guide = renderPage(normaliseState(defaultState()), 'guide');
-for (const phrase of ['Table of contents', 'How the review system works', 'FSRS-7', 'same-day check', 'next-day check', 'Again', 'Hard', 'Good', 'Easy', 'target retention', 'Task reminders', 'never send notifications', 'How to study effectively', 'same-session retrieval', 'self-explanation', 'illusion of learning', 'Mathematics', 'Physics', 'Physical Chemistry', 'Inorganic Chemistry', 'Organic Chemistry', 'Biology', 'English', 'question-solving loop', 'Attempt independently', 'Diagnose the gap', 'Reconstruct it', 'Transfer the method', 'Retry after a delay', 'Foundation', 'Consolidation', 'Examination readiness', '60-minute focused study block', 'Orient · 5 minutes', '25 minutes', '15 minutes', 'Correct · 5 minutes', 'passive video watching', 'Dunlosky']) {
+for (const phrase of ['Table of contents', 'How the review system works', 'FSRS-7', 'same-day check', 'next-day check', 'Again', 'Hard', 'Good', 'Easy', 'target retention', 'Task reminders', 'daily due-review summary', 'at most once per date', 'How to study effectively', 'same-session retrieval', 'self-explanation', 'illusion of learning', 'Mathematics', 'Physics', 'Physical Chemistry', 'Inorganic Chemistry', 'Organic Chemistry', 'Biology', 'English', 'question-solving loop', 'Attempt independently', 'Diagnose the gap', 'Reconstruct it', 'Transfer the method', 'Retry after a delay', 'Foundation', 'Consolidation', 'Examination readiness', '60-minute focused study block', 'Orient · 5 minutes', '25 minutes', '15 minutes', 'Correct · 5 minutes', 'passive video watching', 'Dunlosky']) {
   assert.ok(guide.includes(phrase) || guide.toLowerCase().includes(phrase.toLowerCase()), `Guide missing ${phrase}`);
 }
 const toc = guideTocMarkup();
