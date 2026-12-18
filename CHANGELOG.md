@@ -337,3 +337,8 @@
 - Preserved all existing theme choices, including the operating-system theme. The system dark-mode token override is repeated after the refreshed light tokens so dark system preference is not accidentally reset to light.
 - Updated the application, settings version display, manifest theme metadata and service-worker cache identifier to 3.3.7. The storage schema and persisted data format are unchanged.
 - Added build assertions for design tokens, responsive breakpoints, mobile dock styling and system-theme retention. Automated tests remain source / logic tests; full device, screen-reader and performance validation are still separate release gates.
+
+## 3.4.6 — Light theme fix
+- Fixed Light mode palette tokens being overridden by the later design-system `:root` token refresh.
+- Added an explicit high-specificity light palette and a regression assertion.
+- Bumped service-worker cache and application metadata to 3.4.6.

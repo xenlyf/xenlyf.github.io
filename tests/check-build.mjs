@@ -440,6 +440,10 @@ assert.match(css, /@media \(max-width:1100px\)/);
 assert.match(css, /\.crumb \{ display:none; \}/);
 assert.match(css, /max-width:240px; min-width:130px; flex:0 1 240px/);
 assert.match(css, /@supports not \(overflow: clip\)/);
+// Light mode must redeclare its full palette after the later :root token refresh.
+const lightThemeBlock = css.match(/html\[data-theme=\"light\"\]\s*\{([^}]*)\}/g) || [];
+assert.ok(lightThemeBlock.some(block => /--bg:\s*#f4f7f4/.test(block) && /--surface:\s*#ffffff/.test(block) && /--ink:\s*#1b2921/.test(block)), 'Light theme must explicitly restore background, surface and text tokens after design-token overrides');
+assert.match(css, /html\[data-theme=\"light\"\][\s\S]*--shadow-soft:/);
 
 console.log('XENLYF build checks passed.');
 

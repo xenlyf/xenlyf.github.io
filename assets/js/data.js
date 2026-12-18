@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.4.5';
+export const APP_VERSION = '3.4.6';
 export const STORAGE_SCHEMA = 6;
 
 let formatPreferences = { dateFormat: 'system', timeFormat: 'system', weekStartsOn: 'monday' };

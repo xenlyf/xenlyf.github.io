@@ -311,3 +311,6 @@ The desktop top-bar and mobile in-drawer sidebar controls use the same minimal p
 - Planner tasks can optionally link to a subject, chapter and lecture. A linked task exposes a Start linked study session action that opens Study Time with the linked learning records preselected; the user starts the timer explicitly.
 - Chapters can optionally list prerequisite chapters from the same subject. Self-links and circular prerequisite chains are rejected.
 - Existing task, chapter and practice records remain valid; new fields are optional. No storage schema bump is required.
+
+### Version 3.4.6 theme correction
+Light mode now explicitly restores its full palette after the design-system token refresh. The saved theme preference and database schema are unchanged. After deploying this release, reload the app so the 3.4.6 service-worker cache is installed.
