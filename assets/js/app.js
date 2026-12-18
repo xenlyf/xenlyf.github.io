@@ -1174,6 +1174,36 @@ function toggleMilestone(goalId,index) {
 
 async function handleAction(action) {
   if(!action)return;
+  if(action==='open-notifications') return notificationCenter();
+  if(action==='notification-read-all') {
+    const readAt = new Date().toISOString();
+    state.settings.notificationInbox = (state.settings.notificationInbox || []).map(item => ({ ...item, readAt: item.readAt || readAt }));
+    await persist({ rerender: false }); updateNotificationBell(); return notificationCenter();
+  }
+  if(action==='notification-clear-all') {
+    return confirmDialog({ title: 'Clear notification history?', message: 'This removes saved in-app notification history from this device. It does not change tasks, reviews or reminder preferences.', confirmLabel: 'Clear history', destructive: true, onConfirm: async () => { state.settings.notificationInbox = []; await persist({ rerender: false }); updateNotificationBell(); toast('Notification history cleared.'); } });
+  }
+  if(action.startsWith('notification-read:')) {
+    const id = action.slice('notification-read:'.length);
+    const item = (state.settings.notificationInbox || []).find(record => record.id === id);
+    if (item && !item.readAt) { item.readAt = new Date().toISOString(); await persist({ rerender: false }); updateNotificationBell(); }
+    return notificationCenter();
+  }
+  if(action.startsWith('notification-open:')) {
+    const id = action.slice('notification-open:'.length);
+    const item = (state.settings.notificationInbox || []).find(record => record.id === id);
+    if (!item) return notificationCenter();
+    item.readAt ||= new Date().toISOString();
+    const destination = NOTIFICATION_PAGES.has(item.page) ? item.page : 'today';
+    await persist({ rerender: false }); updateNotificationBell(); closeModal(); return navigate(destination);
+  }
+  if(action==='test-notification') {
+    const granted = await requestNotificationPermission();
+    if (!granted) return;
+    const shown = await showSystemNotification('XENLYF · Test notification', 'Notifications are working on this device.', `xenlyf-test-${Date.now()}`, 'settings');
+    toast(shown ? 'Test notification sent. Check your browser or device notification area.' : 'The browser could not display the test notification. In-app notifications remain available.', shown ? 'success' : 'error');
+    return;
+  }
   if(action==='toggle-menu') { toggleSidebar(); return; }
   if(action==='close-menu') { setMenuOpen(false); return; }
   if(action==='start-onboarding') { state.ui.onboardingDismissed=false;state.ui.onboardingStarted=true;await persist({rerender:false});return renderOnboardingStep(state.ui.onboardingStep||0); }
@@ -1407,14 +1437,8 @@ document.addEventListener('change', async event => {
   if(target.matches('[data-setting]')){
     const key = target.dataset.setting;
     let next = target.type === 'checkbox' ? target.checked : target.value;
-    if(['reminders','reviewNotifications'].includes(key) && next){
-      if(!('Notification' in window)){target.checked=false;toast('This browser does not support notifications.','error');return;}
-      if(Notification.permission==='default'){
-        const permission=await Notification.requestPermission();
-        if(permission!=='granted'){target.checked=false;state.settings[key]=false;await persist();toast('Browser notifications were not allowed. The preference remains off.','error');return;}
-      } else if(Notification.permission!=='granted'){
-        target.checked=false;state.settings[key]=false;await persist();toast('Notifications are blocked by the browser. Allow them in site settings, then try again.','error');return;
-      }
+    if(['reminders','reviewNotifications','plannerDigestNotifications'].includes(key) && next && (!('Notification' in window) || Notification.permission !== 'granted')){
+      toast('This preference also saves notices in the in-app inbox. Use “Send test” when you want to request or verify system-notification permission.', 'info');
     }
     if(key==='reminderLead'){
       if(next==='custom'){const box=$('#reminder-custom');if(box){box.hidden=false;box.focus();}return;}
@@ -1603,18 +1627,83 @@ function renderOnboardingStep(step = Number(state.ui.onboardingStep) || 0) {
 }
 
 let reminderTimer = 0;
-async function showSystemNotification(title, body) {
-  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
-  const options = { body, icon: './assets/icons/icon-192.png', tag: title };
+let notificationCheckRunning = false;
+let notificationWakeListenersBound = false;
+const NOTIFICATION_PAGES = new Set(['today','learning','study','reviews','planner','recovery','ritual','command','problems','settings','guide']);
+
+function updateNotificationBell() {
+  const button = $('[data-action="open-notifications"]');
+  if (!button) return;
+  const unread = (state?.settings?.notificationInbox || []).filter(item => !item.readAt).length;
+  button.setAttribute('aria-label', `Notifications${unread ? `, ${unread} unread` : ''}`);
+  const existing = button.querySelector('.notification-count');
+  if (unread) {
+    const badge = existing || document.createElement('span');
+    badge.className = 'notification-count';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = String(Math.min(99, unread));
+    if (!existing) button.append(badge);
+  } else existing?.remove();
+}
+
+function notificationCenter() {
+  const items = state.settings.notificationInbox || [];
+  const unread = items.filter(item => !item.readAt).length;
+  const rows = items.length ? items.map(item => {
+    const stamp = new Date(item.createdAt);
+    const when = Number.isFinite(stamp.getTime()) ? `${formatDate(todayKey(stamp))} · ${formatTime(`${String(stamp.getHours()).padStart(2,'0')}:${String(stamp.getMinutes()).padStart(2,'0')}`)}` : 'Saved notification';
+    const pageName = ({ today:'Today', learning:'Learning', study:'Study time', reviews:'Reviews', planner:'Planner', recovery:'Recovery', ritual:'Ritual & vision', command:'Command centre', problems:'Problem solving' })[item.page] || 'Open workspace';
+    return `<article class="notification-item ${item.readAt ? '' : 'unread'}"><div><h3>${e(item.title)}${item.readAt ? '' : ' · New'}</h3><p>${e(item.body)}</p><small>${e(when)} · ${e(pageName)}</small></div><div class="notification-item-actions"><button class="button button-secondary button-small" data-action="notification-open:${e(item.id)}">Open</button>${item.readAt ? '' : `<button class="text-button" data-action="notification-read:${e(item.id)}">Mark read</button>`}</div></article>`;
+  }).reverse().join('') : '<div class="empty-state"><div class="empty-mark">' + icon('bell',22) + '</div><h3>You’re all caught up</h3><p>Task reminders, Planner briefings and due-review summaries will appear here when relevant.</p></div>';
+  return openModal({
+    title: 'Notification centre',
+    subtitle: unread ? `${unread} unread · ${items.length} saved on this device` : `${items.length} saved notification(s) · All read`,
+    wide: true,
+    content: `${items.length ? `<div class="notification-toolbar"><span class="field-hint">Recent notifications are kept on this device (up to 60).</span><div class="notification-item-actions"><button class="text-button" data-action="notification-read-all" ${unread ? '' : 'disabled'}>Mark all read</button><button class="text-button" data-action="notification-clear-all">Clear history</button></div></div>` : ''}<div class="notification-list">${rows}</div>`,
+    cancelLabel: 'Close',
+  });
+}
+
+async function showSystemNotification(title, body, tag, page = 'today') {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || window.isSecureContext === false) return false;
+  const options = {
+    body,
+    icon: './assets/icons/icon-192.png',
+    badge: './assets/icons/favicon.svg',
+    tag: String(tag || `xenlyf-${Date.now()}`),
+    renotify: false,
+    timestamp: Date.now(),
+    data: { page: NOTIFICATION_PAGES.has(page) ? page : 'today' },
+  };
   try {
     const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
     if (reg?.showNotification) { await reg.showNotification(title, options); return true; }
-    new Notification(title, options); return true;
+    const notification = new Notification(title, options);
+    notification.onclick = () => {
+      window.focus();
+      if (NOTIFICATION_PAGES.has(page)) navigate(page);
+      notification.close();
+    };
+    return true;
   } catch (error) { console.warn('Could not show notification:', error); return false; }
 }
 
-// Reminds only about Planner tasks that have a start time. Reviews use a separate,
-// opt-in once-per-day summary while the app is open; they never trigger task alarms.
+async function addInAppNotification({ type = 'system', title, body, page = 'today', tag = '' }) {
+  const item = {
+    id: createId('notice'), type, title: String(title || 'XENLYF notification').slice(0,160),
+    body: String(body || '').slice(0,600), page: NOTIFICATION_PAGES.has(page) ? page : 'today',
+    createdAt: new Date().toISOString(), readAt: '',
+  };
+  state.settings.notificationInbox = [...(state.settings.notificationInbox || []), item].slice(-60);
+  await persist({ rerender: false });
+  updateNotificationBell();
+  const shown = await showSystemNotification(item.title, item.body, tag || `xenlyf-${item.id}`, item.page);
+  if (!shown && !document.hidden) toast(item.body, 'info');
+  return item;
+}
+
+// Timed task reminders are per-task, while the daily summaries group related work
+// to avoid flooding the student with one notification for every overdue item.
 async function checkTaskReminders() {
   if (!state?.settings?.reminders) return;
   const due = dueTaskReminders(state);
@@ -1622,41 +1711,95 @@ async function checkTaskReminders() {
   const today = todayKey();
   const keys = new Set((state.settings.remindedTasks || []).filter(k => k.split('|')[1] >= today));
   for (const { task, minutesLeft, key } of due) {
+    if (keys.has(key)) continue;
     keys.add(key);
+    state.settings.remindedTasks = [...keys].slice(-1000);
+    // Persist the de-duplication key before surfacing the reminder. A slow system
+    // notification or a tab wake-up therefore cannot emit the same task twice.
+    await persist({ rerender: false });
     const body = `${task.title} starts at ${formatTime(task.startTime)} (in ${minutesLeft} min).`;
-    const shown = await showSystemNotification('XENLYF · Task starting soon', body);
-    if (!shown) toast(body);
+    await addInAppNotification({ type: 'task', title: 'Task starting soon', body, page: 'planner', tag: `xenlyf-task-${task.id}-${task.date}-${task.startTime}` });
   }
-  state.settings.remindedTasks = [...keys].slice(-200);
-  await persist({ rerender: false });
 }
 
 async function checkReviewNotification() {
-  if (!state?.settings?.reviewNotifications || !('Notification' in window) || Notification.permission !== 'granted') return;
+  if (!state?.settings?.reviewNotifications) return;
   const today = todayKey();
   if (state.settings.reviewNoticeDate === today) return;
   const due = dueReviews(state);
   if (!due.length) return;
   const overdue = due.filter(review => review.dueDate < today).length;
   const body = `${due.length} review${due.length === 1 ? '' : 's'} due${overdue ? `, including ${overdue} overdue` : ''}. Open Reviews to retrieve and record recall.`;
-  const shown = await showSystemNotification('XENLYF · Reviews due', body);
-  // Mark the daily attempt even if the OS declined to display it, avoiding a
-  // notification loop every 20 seconds when the browser notification surface fails.
   state.settings.reviewNoticeDate = today;
-  await persist({ rerender: false });
-  if (!shown && !document.hidden) toast(body);
+  await addInAppNotification({ type: 'reviews', title: 'Reviews due', body, page: 'reviews', tag: `xenlyf-reviews-${today}` });
+}
+
+async function checkPlannerDigestNotification() {
+  if (!state?.settings?.plannerDigestNotifications) return;
+  const today = todayKey();
+  if (state.settings.plannerDigestDate === today) return;
+  const active = (state.tasks || []).filter(task => !task.done && !isTaskClosed(task) && task.date && task.date <= today);
+  const overdue = active.filter(task => task.date < today).length;
+  const dueToday = active.filter(task => task.date === today).length;
+  if (!overdue && !dueToday) return;
+  const body = `${overdue} overdue task${overdue===1?'':'s'} and ${dueToday} due today. Open Planner to choose what to reschedule, complete or intentionally skip.`;
+  state.settings.plannerDigestDate = today;
+  await addInAppNotification({ type: 'planner-digest', title: 'Your Planner briefing', body, page: overdue ? 'recovery' : 'planner', tag: `xenlyf-planner-${today}` });
+}
+
+async function runNotificationChecks() {
+  if (notificationCheckRunning || !state) return;
+  notificationCheckRunning = true;
+  try {
+    await checkTaskReminders();
+    await checkPlannerDigestNotification();
+    await checkReviewNotification();
+  } catch (error) {
+    console.warn('Notification check failed:', error);
+  } finally { notificationCheckRunning = false; }
 }
 
 function startTaskReminderLoop() {
   clearInterval(reminderTimer);
-  const check = () => { checkTaskReminders(); checkReviewNotification(); };
+  const check = () => { void runNotificationChecks(); };
   reminderTimer = setInterval(check, 20000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
+  if (!notificationWakeListenersBound) {
+    const wake = () => { if (!document.hidden) check(); };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('focus', wake);
+    window.addEventListener('online', wake);
+    notificationWakeListenersBound = true;
+  }
   check();
 }
 
+async function requestNotificationPermission() {
+  if (!('Notification' in window) || window.isSecureContext === false) {
+    toast('System notifications need a supported browser and a secure HTTPS or localhost origin. The in-app notification centre still works.', 'error');
+    return false;
+  }
+  if (Notification.permission === 'granted') return true;
+  if (Notification.permission === 'denied') {
+    toast('Notifications are blocked by this browser. Allow them in site permissions, then try again.', 'error');
+    return false;
+  }
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission === 'granted') return true;
+    toast('Browser notification permission was not granted. In-app notifications remain available.', 'error');
+  } catch (error) { toast(`Could not request notification permission: ${error.message || error}`, 'error'); }
+  return false;
+}
+
 async function init() {
-  state=await loadState();setFormatPreferences(state.settings);page='today';state.ui.activePage='today';rebalanceAdaptiveReviews(state);
+  state=await loadState();setFormatPreferences(state.settings);
+  const requestedPage = new URLSearchParams(location.search).get('xenlyf-page');
+  page = NOTIFICATION_PAGES.has(requestedPage) ? requestedPage : 'today';
+  state.ui.activePage=page;rebalanceAdaptiveReviews(state);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', event => {
+    const message = event.data || {};
+    if (message.type === 'XENLYF_NAVIGATE' && NOTIFICATION_PAGES.has(message.page)) { closeModal(); void navigate(message.page); }
+  });
   const systemThemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
   const refreshSystemTheme = () => { if (state.settings.theme === 'system') applyTheme(); };
   if (typeof systemThemeQuery?.addEventListener === 'function') systemThemeQuery.addEventListener('change', refreshSystemTheme);

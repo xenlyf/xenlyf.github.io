@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xenlyf-shell-v3.4.4';
+const CACHE_NAME = 'xenlyf-shell-v3.4.5';
 const APP_SHELL = [
   './',
   './index.html',
@@ -41,4 +41,25 @@ self.addEventListener('fetch', event => {
       throw new Error('This resource is not available offline.');
     });
   }));
+});
+
+// System notifications open the relevant XENLYF workspace, focusing an existing
+// app window when possible instead of creating duplicate tabs.
+self.addEventListener('notificationclick', event => {
+  const requestedPage = event.notification?.data?.page;
+  const allowedPages = new Set(['today','learning','study','reviews','planner','recovery','ritual','command','problems','settings','guide']);
+  const page = allowedPages.has(requestedPage) ? requestedPage : 'today';
+  event.notification?.close();
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of windows) {
+      if (typeof client.focus === 'function') {
+        await client.focus();
+        client.postMessage({ type: 'XENLYF_NAVIGATE', page });
+        return;
+      }
+    }
+    const target = new URL(`?xenlyf-page=${encodeURIComponent(page)}`, self.registration.scope);
+    await self.clients.openWindow(target.href);
+  })());
 });

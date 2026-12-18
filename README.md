@@ -1,4 +1,14 @@
-# XENLYF 3.4.4
+# XENLYF 3.4.5
+
+## 3.4.5 — Notification centre and smarter reminders
+
+- Added a persistent in-app notification centre with unread counts, mark-read controls, history clearing and links to the relevant workspace.
+- Improved timed task reminders with per-task notification tags, durable de-duplication before display and click-through navigation.
+- Added optional once-per-day Planner briefing for overdue and today-due tasks, alongside the existing due-review digest.
+- Added an explicit test-notification action and clearer browser-permission / in-app fallback explanations.
+- Notification checks now run on app startup, periodic wake, tab visibility, focus and network reconnection.
+- Added service-worker notification-click routing to an existing XENLYF window or a correctly routed new window.
+- No storage schema increment: new notification preferences and inbox entries are normalized inside the existing settings object.
 
 ## 3.4.4 — Theme selection and palette cascade fix
 
@@ -108,7 +118,7 @@ Then open <http://localhost:8000> in a modern browser. Keep the browser profile 
 - **Command Centre:** three compact areas—Wealth, Strength, and Intelligence—with expandable goal details, measurable milestones, and pillar-linked actions. Use Planner for dated work; use Command Centre for long-term direction.
 - **Problem solving:** the single home for recent data drops, behavioural observations, problem investigations, preventive measures, and an editable recovery script. Record observations from any life area here, then investigate repeated or consequential patterns.
 - **Guide & help:** an in-app manual explaining what each section does, what to enter, how workflows connect, and what is or is not automated.
-- **Settings:** system / light / dark / Dracula / Catppuccin / AMOLED themes; System / DMY / MDY / ISO date display; system / 12-hour / 24-hour time; Monday / Sunday week start; optional daily / weekly saved-study targets; Planner task reminders and daily due-review summary; adjustable review capacity; chunked JSON export / background-validated import with no fixed file-size cap; copy backup, interface reset and factory reset.
+- **Settings:** system / light / dark / Dracula / Catppuccin / AMOLED themes; System / DMY / MDY / ISO date display; system / 12-hour / 24-hour time; Monday / Sunday week start; optional daily / weekly saved-study targets; Planner task reminders, daily Planner briefing and daily due-review summary; notification centre and test notification; adjustable review capacity; chunked JSON export / background-validated import with no fixed file-size cap; copy backup, interface reset and factory reset.
 
 
 ## Chapter lecture-count modes
@@ -193,7 +203,7 @@ The app uses relative asset paths and a relative PWA scope, so it can run from a
 ## Privacy and limitations
 
 - Data stays in the current browser profile and origin. There is no account, cloud sync, or automatic remote backup.
-- Planner task-start reminders (5 min, 10 min or a custom 1–180 min lead) apply to unfinished timed tasks and are checked while XENLYF is open / resumed. A separate optional due-review summary can notify once per local day when reviews are due and browser permission is granted. Neither feature is a background push service or guaranteed alarm; the review queue remains available in Today and Reviews regardless of notification settings.
+- Planner task-start reminders (5 min, 10 min or a custom 1–180 min lead) apply to unfinished timed tasks and are checked while XENLYF is open / resumed. Optional daily Planner and due-review summaries appear once per local date when relevant. Notices are saved in the in-app Notification centre; browser permission is needed only for operating-system notifications. There is no background push service or guaranteed alarm; relevant work remains available in Today, Planner, Recovery and Reviews.
 - FSRS-7 uses published default weights and a fixed 90% target; the app does not optimise those weights from personal review history.
 - Daily queue capacity is a soft load-balancing target for adaptive reviews. Reviews may exceed it when an exam deadline leaves no later pre-exam day.
 - The suggested time slot uses a general 07:00–22:00 window, not a personal calendar, and does not know external commitments.
@@ -278,7 +288,7 @@ XENLYF recalculates its viewport height after browser fullscreen changes, window
 
 ## Notifications and reminders
 
-Settings → Notifications contains two separate controls. **Planner task reminders** notify for unfinished tasks with a start time, using a 5-minute, 10-minute or custom 1–180 minute lead. **Daily due-review summary** is optional and checks for due reviews at most once per local day while XENLYF is open or resumed; it requires browser notification permission. The review summary is not a background job, push notification or guaranteed alarm. If permission is denied, the review digest is not sent; due reviews remain visible in Today and Reviews.
+Settings → Notifications lets you enable **Planner task reminders** for unfinished timed tasks (5-minute, 10-minute or custom 1–180 minute lead), a once-per-day **Daily Planner briefing** for active overdue and due-today tasks, and a once-per-day **Daily due-review summary**. These checks run when XENLYF starts, resumes, regains focus or reconnects, and periodically while it is open. Recent notices are saved in the top-bar **Notification centre** (up to 60), where they can be opened, marked read or cleared. Reminder preferences can be enabled without granting browser permission: in-app notices remain available. Use **Send test** to request or verify system-notification permission; toggling a reminder preference does not prompt for permission. System notifications can be suppressed by browser or operating-system settings and are not guaranteed background alarms or push notifications; there is no remote push server.
 
 ## Help contents
 

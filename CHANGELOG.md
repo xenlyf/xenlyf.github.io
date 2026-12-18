@@ -1,3 +1,13 @@
+## 3.4.5 — Notification centre and smarter reminders
+
+- Added a persistent in-app notification centre in the top bar with unread count, mark-read, mark-all-read and clear-history actions. Up to 60 recent notices are retained locally and included in JSON backups.
+- Improved timed Planner reminders: per-task tags prevent notifications replacing one another, the de-duplication key is persisted before display, and system notifications route to Planner when clicked.
+- Added an optional once-per-day Planner briefing that summarizes active overdue and due-today tasks, while keeping the existing separate due-review digest.
+- Added a test browser notification action; permission is requested only after an explicit user action. In-app notices remain available when system notifications are denied or unsupported.
+- Notification checks now run on startup, periodic checks, tab visibility, window focus and network reconnection, with a single-flight guard against overlapping checks.
+- Added service-worker notification-click handling that focuses an existing XENLYF window or opens the requested workspace page.
+- No database schema increment or external service. Browser notifications still require a supported secure context and cannot be guaranteed while the browser is closed; there is no remote push server.
+
 ## 3.4.4 — Theme selection and palette cascade fix
 
 - Fixed the root cause of non-working dark, Dracula, Catppuccin and AMOLED themes: a later `:root` design-token refresh had equal selector specificity and overrode the earlier theme palette declarations. Theme selectors now use `html[data-theme="…"]`, which correctly outranks the later `:root` defaults.

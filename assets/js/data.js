@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.4.4';
+export const APP_VERSION = '3.4.5';
 export const STORAGE_SCHEMA = 6;
 
 let formatPreferences = { dateFormat: 'system', timeFormat: 'system', weekStartsOn: 'monday' };
@@ -812,7 +812,7 @@ export function defaultState() {
     schema: STORAGE_SCHEMA,
     version: APP_VERSION,
     profile: { name: '', focus: '', startOfWeek: 'monday' },
-    settings: { theme: 'system', reminders: false, reviewNotifications: false, reviewNoticeDate: '', reminderLeadMinutes: 10, remindedTasks: [], compact: false, showWeekends: true, reviewDailyCapacity: 22, dateFormat: 'system', timeFormat: 'system', weekStartsOn: 'monday', dailyStudyGoalMinutes: 0, weeklyStudyGoalMinutes: 0 },
+    settings: { theme: 'system', reminders: false, reviewNotifications: false, plannerDigestNotifications: false, plannerDigestDate: '', reviewNoticeDate: '', reminderLeadMinutes: 10, remindedTasks: [], notificationInbox: [], compact: false, showWeekends: true, reviewDailyCapacity: 22, dateFormat: 'system', timeFormat: 'system', weekStartsOn: 'monday', dailyStudyGoalMinutes: 0, weeklyStudyGoalMinutes: 0 },
     academicStages: [], subjects: [], chapters: [], lectures: [], learningResources: [], recalls: [], practices: [], reviews: [],
     exams: [], testResults: [], chapterExamMappings: [], sessions: [], tasks: [], weeklyGoals: [], goals: [], reflections: [],
     vision: [], habits: [], habitLogs: [], observations: [], problems: [],
@@ -1052,7 +1052,7 @@ export function normaliseState(input) {
   };
   base.settings.reviewDailyCapacity = Math.max(5, Math.min(60, Number(base.settings.reviewDailyCapacity) || 22));
   base.settings.reminderLeadMinutes = reminderLeadMinutes(base.settings);
-  base.settings.remindedTasks = Array.isArray(base.settings.remindedTasks) ? base.settings.remindedTasks.filter(k => typeof k === 'string').slice(-200) : [];
+  base.settings.remindedTasks = Array.isArray(base.settings.remindedTasks) ? base.settings.remindedTasks.filter(k => typeof k === 'string').slice(-1000) : [];
   base.settings.dateFormat = ['system', 'dmy', 'mdy', 'iso'].includes(base.settings.dateFormat) ? base.settings.dateFormat : 'system';
   base.settings.timeFormat = ['system', '12h', '24h'].includes(base.settings.timeFormat) ? base.settings.timeFormat : 'system';
   base.settings.weekStartsOn = base.settings.weekStartsOn === 'sunday' ? 'sunday' : 'monday';
@@ -1065,7 +1065,25 @@ export function normaliseState(input) {
   base.settings.weeklyStudyGoalMinutes = boundedMinutes(base.settings.weeklyStudyGoalMinutes, 10080);
   base.settings.reminders = base.settings.reminders === true;
   base.settings.reviewNotifications = base.settings.reviewNotifications === true;
+  base.settings.plannerDigestNotifications = base.settings.plannerDigestNotifications === true;
   base.settings.reviewNoticeDate = /^\d{4}-\d{2}-\d{2}$/.test(String(base.settings.reviewNoticeDate || '')) ? base.settings.reviewNoticeDate : '';
+  base.settings.plannerDigestDate = /^\d{4}-\d{2}-\d{2}$/.test(String(base.settings.plannerDigestDate || '')) ? base.settings.plannerDigestDate : '';
+  const notificationPages = new Set(['today','learning','study','reviews','planner','recovery','ritual','command','problems','settings','guide']);
+  const notificationTypes = new Set(['task','reviews','planner-digest','system']);
+  base.settings.notificationInbox = Array.isArray(base.settings.notificationInbox)
+    ? base.settings.notificationInbox.filter(item => item && typeof item === 'object' && !Array.isArray(item)
+      && typeof item.id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(item.id)
+      && typeof item.createdAt === 'string' && Number.isFinite(Date.parse(item.createdAt)))
+      .slice(-60).map(item => ({
+        id: item.id,
+        type: notificationTypes.has(item.type) ? item.type : 'system',
+        title: String(item.title || 'XENLYF notification').slice(0, 160),
+        body: String(item.body || '').slice(0, 600),
+        page: notificationPages.has(item.page) ? item.page : 'today',
+        createdAt: item.createdAt,
+        readAt: typeof item.readAt === 'string' && Number.isFinite(Date.parse(item.readAt)) ? item.readAt : '',
+      }))
+    : [];
   const validReviewIds = new Set(base.reviews.map(review => review.id));
   const subjectById = new Map(base.subjects.map(item => [item.id, item]));
   const lectureById = new Map(base.lectures.map(item => [item.id, item]));
