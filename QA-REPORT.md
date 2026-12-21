@@ -317,3 +317,19 @@ The Phase 13 pass recorded above reflects its original execution. During the 3.4
 - `npm test`: **not fully green**. It stops at the existing Planner smoke assertion in `tests/run-smoke.mjs:371` (expected a 07:00–08:00, 60-minute time block; actual value is `null`). The identical failure was reproduced against an untouched 3.4.8 baseline, and this numbering release changes no Planner code.
 - All JavaScript / MJS files and `sw.js` passed `node --check`; `package.json` and `manifest.webmanifest` parsed as valid JSON; `tinycss2` parsed 782 top-level CSS rules with zero parser errors.
 - No database schema changes, migrations, new dependencies, or local-data changes.
+
+## 3.4.10 — Study Time and Guide label cleanup
+
+- Removed internal development-phase wording from the Study Time analytics eyebrow and the Guide's analytics subsection. Both now use descriptive student-facing labels.
+- Added rendered-page regression assertions to the Phase 6 settings / Guide suite. The assertions verify that neither the Study Time page nor the Guide exposes `Phase N` labels.
+- `node tests/run-phase6-settings.mjs`: passed, including the new label checks.
+- Feature, connected-workflow, Phase 3–5, Phase 7–9 and build suites passed when run independently. JavaScript syntax and JSON checks passed.
+- The aggregate `npm test` command remains blocked by the pre-existing Planner smoke assertion in `tests/run-smoke.mjs:371` (expected 07:00–08:00 time block, actual `null`). This failure is outside the label change and was already present in the 3.4.8/3.4.9 baseline.
+- No database, migration, or stored-data changes.
+
+## 3.4.11 — Planner time-slot smoke-test correction
+
+- Root cause: the Planner smoke test used the fixed date `2026-12-20`. Once the current date advanced beyond that date, `suggestNextTimeSlot` correctly returned `null` because it rejects past dates, while the test incorrectly expected a 07:00–08:00 slot.
+- Fix: the test now derives a date seven days after the test run and uses it consistently across the slot, conflict, working-hours, and full-day assertions.
+- Product runtime behavior was not changed. No database schema or user data changes.
+- Verification: `npm test` passed all 12 configured test stages on the updated project.

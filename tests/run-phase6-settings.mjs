@@ -122,6 +122,11 @@ const guideMarkup = renderPage(defaultState(), 'guide');
 for (const phrase of ['Ctrl/Cmd+K', 'Keyboard navigation', 'DD/MM/YYYY', 'Daily due-review summary']) {
   assert.ok(guideMarkup.includes(phrase), `Guide documents ${phrase}`);
 }
+assert.match(guideMarkup, /<h3>Analytics and recommendations<\/h3>/, 'Guide uses a descriptive heading rather than an internal phase number');
+assert.doesNotMatch(guideMarkup, /Phase\s+\d+/i, 'in-app Guide must not expose internal development phase labels');
+const studyMarkupForLabels = renderPage(defaultState(), 'study');
+assert.match(studyMarkupForLabels, /Evidence-led analytics · Real records, not estimates/, 'Study Time uses a user-facing analytics label');
+assert.doesNotMatch(studyMarkupForLabels, /Phase\s+\d+/i, 'Study Time must not expose internal development phase labels');
 
 const shellMarkup = renderShell(defaultState(), 'today');
 assert.match(shellMarkup, /id="shortcut-status"[^>]+role="status"[^>]+aria-live="polite"/, 'navigation shortcuts are announced to assistive technology');

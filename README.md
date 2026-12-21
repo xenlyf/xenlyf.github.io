@@ -1,3 +1,11 @@
+## 3.4.11 — Planner test date correction
+
+Corrected the Planner time-slot automated test to use a future date relative to the test run. The previous fixture used a fixed date that became historical, causing the correct Planner behavior (rejecting past dates) to fail the test. No runtime feature or user data changed.
+
+## 3.4.10 — Clearer Study and Guide labels
+
+Removed internal development-phase wording from the Study Time analytics panel and the Guide. The labels now describe the actual content. No user data or database changes.
+
 # XENLYF 3.4.5
 
 ## 3.4.5 — Notification centre and smarter reminders

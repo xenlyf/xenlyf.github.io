@@ -1,3 +1,15 @@
+## 3.4.11 — Stable Planner time-slot test
+
+- Fixed a time-dependent Planner smoke test that used a hard-coded date in the past after the calendar advanced beyond it.
+- The test now derives a date seven days ahead of the current test run, so it continues to validate the real 07:00–08:00 suggestion, conflict handling, and working-hour options without expiring.
+- No Planner runtime behavior, database schema, or user data was changed.
+
+## 3.4.10 — User-facing Guide and Study labels
+
+- Replaced internal development phase labels in the Study Time analytics panel and Guide with descriptive labels that explain the content.
+- Added regression checks to ensure the in-app Guide and Study Time page do not expose internal `Phase N` labels.
+- No feature, data-model, or database changes.
+
 ## 3.4.5 — Notification centre and smarter reminders
 
 - Added a persistent in-app notification centre in the top bar with unread count, mark-read, mark-all-read and clear-history actions. Up to 60 recent notices are retained locally and included in JSON backups.

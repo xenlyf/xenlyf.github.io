@@ -361,16 +361,19 @@ assert.equal(orderedQueue[0].dueDate, '2026-12-21', 'oldest item should move lat
 assert.ok(orderedQueue.slice(1).every(r => r.dueDate === '2026-12-20'), 'newer items should retain the earlier date');
 
 // Time-block validation, duration, suggestions, and recurrence controls.
+// Use a date relative to the test run. Fixed historical dates make this test
+// fail after the calendar passes them, even though the planner is behaving correctly.
+const slotDate = todayKey(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
 const tasks = [
-  { id: 'a', date: '2026-12-20', startTime: '09:00', endTime: '10:00' },
-  { id: 'b', date: '2026-12-20', startTime: '11:00', endTime: '12:30' },
+  { id: 'a', date: slotDate, startTime: '09:00', endTime: '10:00' },
+  { id: 'b', date: slotDate, startTime: '11:00', endTime: '12:30' },
 ];
 assert.equal(taskDurationMinutes(tasks[0]), 60);
-assert.equal(taskTimeConflict({ id: 'c', date: '2026-12-20', startTime: '09:30', endTime: '10:30' }, tasks)?.id, 'a');
-assert.equal(taskTimeConflict({ id: 'c', date: '2026-12-20', startTime: '10:00', endTime: '11:00' }, tasks), null, 'back-to-back blocks are allowed');
-assert.deepEqual(suggestNextTimeSlot('2026-12-20', tasks, 60), { startTime: '07:00', endTime: '08:00', durationMinutes: 60 });
-assert.deepEqual(suggestNextTimeSlot('2026-12-20', tasks, 60, { openAt: 9, closeAt: 13 }), { startTime: '10:00', endTime: '11:00', durationMinutes: 60 });
-assert.equal(suggestNextTimeSlot('2026-12-20', [{ date: '2026-12-20', startTime: '07:00', endTime: '22:00' }], 60), null);
+assert.equal(taskTimeConflict({ id: 'c', date: slotDate, startTime: '09:30', endTime: '10:30' }, tasks)?.id, 'a');
+assert.equal(taskTimeConflict({ id: 'c', date: slotDate, startTime: '10:00', endTime: '11:00' }, tasks), null, 'back-to-back blocks are allowed');
+assert.deepEqual(suggestNextTimeSlot(slotDate, tasks, 60), { startTime: '07:00', endTime: '08:00', durationMinutes: 60 });
+assert.deepEqual(suggestNextTimeSlot(slotDate, tasks, 60, { openAt: 9, closeAt: 13 }), { startTime: '10:00', endTime: '11:00', durationMinutes: 60 });
+assert.equal(suggestNextTimeSlot(slotDate, [{ date: slotDate, startTime: '07:00', endTime: '22:00' }], 60), null);
 assert.equal(nextTaskDate({ date: '2026-12-15', recurrence: { frequency: 'daily', interval: 2, occurrenceNumber: 1 } }, '2026-12-15'), '2026-12-17');
 assert.equal(nextTaskDate({ date: '2026-12-15', recurrence: { frequency: 'weekly', interval: 2, occurrenceNumber: 1 } }, '2026-12-15'), '2026-12-29');
 assert.equal(nextTaskDate({ date: '2026-12-15', recurrence: { frequency: 'custom', interval: 1, weekdays: [1, 3], occurrenceNumber: 1 } }, '2026-12-15'), '2026-12-16');
