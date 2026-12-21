@@ -322,3 +322,7 @@ XENLYF now checks for service-worker updates when it starts and when an installe
 
 ### Version 3.4.8 — Brave mobile theme and update delivery
 Light mode explicitly opts out of automatic dark-scheme treatment, including mobile Chromium-derived browser behavior, and applies its preference before the main stylesheet when a previously selected theme hint is available. The saved IndexedDB preference remains authoritative. HTML, JavaScript and CSS now revalidate through the network on online loads, with cached fallback when offline. The service worker is versioned in its registration URL and update checks begin before workspace initialization. Deploy the complete release together; the CDN/origin must still revalidate the service-worker script.
+
+
+### Version 3.4.9 — Help and Guide numbering
+The study-method guide now keeps its eight-step learning sequence separate from the question-solving loop, examination-preparation stages and worked study-block example. This removes duplicate section numbers without changing the instructions or navigation.

@@ -360,3 +360,10 @@
 - Changed navigation, JS, CSS and manifest delivery to network-first revalidation with offline cache fallback.
 - Added worker-version messages so already-open clients reload when the active worker and running application versions differ.
 - No database schema changes, migrations or user-data resets.
+
+
+## 3.4.9 — Help and Guide numbering correction
+- Removed misleading repeated section numbers from the question-solving, examination-preparation and focused-study example headings.
+- Preserved the separate eight-step learning sequence and locally numbered sub-sequences.
+- Added build assertions for the corrected Guide heading structure.
+- No content, navigation targets, data schema or saved user data changed.

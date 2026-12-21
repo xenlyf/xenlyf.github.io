@@ -26,7 +26,7 @@ const { icon } = await import('../assets/js/ui.js');
 const { jsonStringChunks } = await import('../assets/js/backup.js');
 const { readAndNormalizeBackup, commitBackupAfterSave } = await import('../assets/js/backup-core.js');
 
-assert.match(html, /<script type="module" src="\.\/assets\/js\/app\.js\?v=3\.4\.8"><\/script>/);
+assert.ok(html.includes(`<script type="module" src="./assets/js/app.js?v=${APP_VERSION}"></script>`), "module script URL must match the current app version");
 assert.match(html, /Content-Security-Policy/);
 assert.match(themeBootstrap, /localStorage\.getItem\('xenlyf-theme'/);
 assert.match(sw, /assets\/js\/theme-bootstrap\.js/);
@@ -122,6 +122,21 @@ assert.match(css, /\.sidebar::-webkit-scrollbar:horizontal \{ height:0; \}/);
 assert.match(views, /data-action="open-help-menu"[^>]*aria-label="Help contents"/);
 assert.match(views, /Guide & help/);
 assert.match(views, /function renderGuide\(s\)/);
+// Guide numbering: the eight-step learning sequence is its own sequence;
+// subsequent reference sections must not reuse its step numbers.
+for (const heading of [
+  '<h3>1 · Choose the right starting point</h3>',
+  '<h3>2 · Learn actively from the source</h3>',
+  '<h3>8 · Avoid the illusion of learning</h3>',
+  '<h3>Question-solving loop</h3>',
+  '<h3>Examination-preparation stages</h3>',
+  '<h3>Example: one 60-minute focused study block</h3>',
+]) assert.ok(views.includes(heading), `Guide numbering / heading missing: ${heading}`);
+for (const obsolete of [
+  '<h3>3 · The question-solving loop</h3>',
+  '<h3>4 · Progress through examination preparation</h3>',
+  '<h3>5 · Example: one 60-minute focused study block</h3>',
+]) assert.ok(!views.includes(obsolete), `Guide contains a conflicting section number: ${obsolete}`);
 for (const phrase of [
   'First-time setup', 'How each area works', 'Planner outcomes do not auto-link to tasks',
   'Local data means you own the backups', 'FSRS-7 scheduling', 'Find next free slot',
@@ -467,9 +482,9 @@ assert.match(sw, /cache: 'no-cache'/);
 assert.match(sw, /request\.destination/);
 assert.match(sw, /XENLYF_VERSION/);
 assert.match(sw, /SKIP_WAITING/);
-assert.match(html, /app\.js\?v=3\.4\.8/);
-assert.match(html, /app\.css\?v=3\.4\.8/);
-assert.match(html, /theme-bootstrap\.js\?v=3\.4\.8/);
+assert.ok(html.includes(`app.js?v=${APP_VERSION}`), 'HTML module script must use current version');
+assert.ok(html.includes(`app.css?v=${APP_VERSION}`), 'HTML stylesheet must use current version');
+assert.ok(html.includes(`theme-bootstrap.js?v=${APP_VERSION}`), 'Theme bootstrap must use current version');
 for (const asset of ['./manifest.webmanifest', './assets/js/theme-bootstrap.js', './assets/css/app.css', './assets/js/app.js']) {
   assert.ok(sw.includes(`'${asset}?v=${APP_VERSION}'`), `Service worker must precache the versioned asset ${asset}`);
 }

@@ -300,3 +300,20 @@ See `PHASE-4-OPERATIONS.md` for the detailed change inventory and data / behavio
 - ZIP container integrity: checked with `unzip -t`.
 - Physical Brave Android / iOS visual rendering and deployment-host/CDN behavior remain unverified. No real-device pass is claimed.
 - A headless Chromium visual-check attempt was also made, but the browser process did not complete within a 25-second timeout and emitted container D-Bus / zygote errors. No computed-style or visual browser result is claimed from that attempt.
+
+
+### Test-history clarification
+
+The Phase 13 pass recorded above reflects its original execution. During the 3.4.9 retest, the Planner smoke assertion at `tests/run-smoke.mjs:371` failed; the same failure was reproduced against the clean 3.4.8 archive. Therefore the current release is not described as having a fully passing `npm test` run.
+
+### Phase 14 — Help and Guide numbering correction (3.4.9)
+
+- Audited the in-app Guide numbering and identified three standalone headings incorrectly continuing/reusing the preceding 1–8 learning-sequence numbers.
+- Corrected the headings while preserving the eight-step learning sequence, the six-step question-solving loop, section content and all table-of-contents anchor IDs.
+- Added automated regression checks for the corrected headings and against the obsolete duplicate labels.
+- No database schema changes, migrations, dependencies or local-data changes.
+- `tests/run-db-tests.mjs`: passed (the expected IndexedDB fault-injection warning traces were emitted).
+- Passed independently: `run-features-2-9.mjs`, `run-connected-workflows.mjs`, `run-phase3-learning.mjs`, `run-phase4-operations.mjs`, `run-phase5-analytics.mjs`, `run-phase6-settings.mjs`, `run-phase7-quality.mjs`, `run-phase8-backup.mjs`, `run-phase9-notifications.mjs`, and `check-build.mjs`.
+- `npm test`: **not fully green**. It stops at the existing Planner smoke assertion in `tests/run-smoke.mjs:371` (expected a 07:00–08:00, 60-minute time block; actual value is `null`). The identical failure was reproduced against an untouched 3.4.8 baseline, and this numbering release changes no Planner code.
+- All JavaScript / MJS files and `sw.js` passed `node --check`; `package.json` and `manifest.webmanifest` parsed as valid JSON; `tinycss2` parsed 782 top-level CSS rules with zero parser errors.
+- No database schema changes, migrations, new dependencies, or local-data changes.
