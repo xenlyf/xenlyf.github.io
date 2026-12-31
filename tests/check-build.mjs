@@ -135,6 +135,12 @@ assert.match(css, /\.sidebar::-webkit-scrollbar:horizontal \{ height:0; \}/);
 assert.match(views, /data-action="open-help-menu"[^>]*aria-label="Help contents"/);
 assert.match(views, /Guide & help/);
 assert.match(views, /function renderGuide\(s\)/);
+assert.match(views, /id=\"learning-library-search-input\"/);
+assert.match(views, /data-learning-subject-panel/);
+assert.match(views, /data-learning-chapter/);
+assert.match(app, /function applyLearningLibraryFilter\(\)/);
+assert.match(app, /captureLearningDisclosureState\(\);\s*page = to/);
+assert.match(css, /\.lecture-list\s*\{[\s\S]*max-height:min\(55vh, 440px\)/);
 // Guide numbering: the eight-step learning sequence is its own sequence;
 // subsequent reference sections must not reuse its step numbers.
 for (const heading of [

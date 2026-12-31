@@ -376,3 +376,15 @@ The Phase 13 pass recorded above reflects its original execution. During the 3.4
 - Focused duration remains the only duration used by study-time analytics and targets. Break records are exposed separately in the timer and recent-session history.
 - Added deterministic regression tests for elapsed break calculations, break closure, persistence normalization, render states, and focus-time exclusion.
 - No database schema migration or user-data reset.
+
+
+## 3.4.15 — Compact Learning library QA
+
+- Added regression coverage for default-collapsed subject/chapter sections, expanded-state rendering, lecture search metadata, quick expand/collapse controls, early library placement and bounded lecture-list scrolling.
+- Application rendering and CSS selectors were checked through the automated suite. No schema migration or user-data changes.
+- Live visual verification on physical mobile browsers remains outstanding.
+
+
+## Release packaging note
+
+The 3.4.15 downloadable production ZIP excludes internal `PHASE-*.md` files. These remain in the development working tree. README, CHANGELOG, QA reports, app assets, tests and configuration are retained.

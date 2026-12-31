@@ -18,6 +18,9 @@ let desktopSidebarOpen = true;
 const mobileSidebarLayout = () => window.matchMedia('(max-width: 800px)').matches;
 let calendarMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
 let weekOffset = 0;
+const learningExpandedSubjects = new Set();
+const learningExpandedChapters = new Set();
+let learningSearchTerm = '';
 let timerInterval = null;
 let liveClockInterval = null;
 let saveQueue = Promise.resolve();
@@ -108,10 +111,63 @@ function applyTheme() {
   setFormatPreferences(state.settings);
 }
 
+function captureLearningDisclosureState() {
+  if (page !== 'learning' || learningSearchTerm) return;
+  const library = $('#learning-library');
+  if (!library) return;
+  $$('[data-learning-subject-panel]', library).forEach(item => {
+    if (item.open) learningExpandedSubjects.add(item.dataset.learningSubjectPanel);
+    else learningExpandedSubjects.delete(item.dataset.learningSubjectPanel);
+  });
+  $$('[data-learning-chapter]', library).forEach(item => {
+    if (item.open) learningExpandedChapters.add(item.dataset.learningChapter);
+    else learningExpandedChapters.delete(item.dataset.learningChapter);
+  });
+}
+
+function applyLearningLibraryFilter() {
+  const library = $('#learning-library');
+  if (!library) return;
+  const query = String(learningSearchTerm || '').trim().toLocaleLowerCase();
+  const subjects = $$('[data-learning-subject]', library);
+  subjects.forEach(subjectCard => {
+    const subjectMatches = Boolean(query) && String(subjectCard.dataset.learningSubjectName || '').includes(query);
+    const subjectPanel = subjectCard.querySelector('[data-learning-subject-panel]');
+    let hasVisibleChapter = false;
+    $$('[data-learning-chapter]', subjectCard).forEach(chapterCard => {
+      const chapterMatches = Boolean(query) && String(chapterCard.dataset.learningChapterName || '').includes(query);
+      const lectureRows = $$('.lecture-row[data-learning-lecture-name]', chapterCard);
+      const matchingLectures = lectureRows.filter(row => String(row.dataset.learningLectureName || '').includes(query));
+      const chapterVisible = !query || subjectMatches || chapterMatches || matchingLectures.length > 0;
+      chapterCard.hidden = !chapterVisible;
+      lectureRows.forEach(row => {
+        row.hidden = Boolean(query) && !subjectMatches && !chapterMatches && !String(row.dataset.learningLectureName || '').includes(query);
+      });
+      if (query) chapterCard.open = chapterMatches || matchingLectures.length > 0;
+      else chapterCard.open = learningExpandedChapters.has(chapterCard.dataset.learningChapter);
+      if (chapterVisible) hasVisibleChapter = true;
+    });
+    subjectCard.hidden = Boolean(query) && !subjectMatches && !hasVisibleChapter;
+    if (subjectPanel) {
+      subjectPanel.open = query ? (subjectMatches || hasVisibleChapter) : learningExpandedSubjects.has(subjectPanel.dataset.learningSubjectPanel);
+    }
+  });
+}
+
 function render() {
   applyTheme();
+  captureLearningDisclosureState();
   const content = $('#page-content');
-  if (content) content.innerHTML = renderPage(state, page, { calendarMonth, weekOffset });
+  if (content) content.innerHTML = renderPage(state, page, {
+    calendarMonth,
+    weekOffset,
+    learningUi: {
+      expandedSubjects: [...learningExpandedSubjects],
+      expandedChapters: [...learningExpandedChapters],
+      searchTerm: learningSearchTerm,
+    },
+  });
+  if (page === 'learning' && learningSearchTerm) applyLearningLibraryFilter();
   $$('.nav-link, .dock-item').forEach(el => {
     const active = el.dataset.page === page;
     el.classList.toggle('active', active);
@@ -215,6 +271,7 @@ function resetSectionScroll() {
 }
 
 async function navigate(to) {
+  captureLearningDisclosureState();
   page = to;
   state.ui.activePage = to;
   if (mobileSidebarLayout()) setMenuOpen(false);
@@ -1542,7 +1599,44 @@ async function handleAction(action) {
   }
 }
 
+document.addEventListener('input', event => {
+  if (event.target?.id !== 'learning-library-search-input') return;
+  learningSearchTerm = String(event.target.value || '');
+  applyLearningLibraryFilter();
+});
+
+document.addEventListener('toggle', event => {
+  const item = event.target;
+  if (learningSearchTerm || !item || item.tagName !== 'DETAILS') return;
+  if (item.matches('[data-learning-subject-panel]')) {
+    const id = item.dataset.learningSubjectPanel;
+    if (item.open) learningExpandedSubjects.add(id);
+    else learningExpandedSubjects.delete(id);
+  } else if (item.matches('[data-learning-chapter]')) {
+    const id = item.dataset.learningChapter;
+    if (item.open) learningExpandedChapters.add(id);
+    else learningExpandedChapters.delete(id);
+  }
+}, true);
+
 document.addEventListener('click', async event => {
+  const bulk = event.target.closest('[data-learning-bulk]');
+  if (bulk) {
+    event.preventDefault();
+    const expand = bulk.dataset.learningBulk === 'expand';
+    learningSearchTerm = '';
+    const search = $('#learning-library-search-input');
+    if (search) search.value = '';
+    const library = $('#learning-library');
+    const subjectPanels = $$('[data-learning-subject-panel]', library || document);
+    const chapterPanels = $$('[data-learning-chapter]', library || document);
+    learningExpandedSubjects.clear();
+    learningExpandedChapters.clear();
+    subjectPanels.forEach(item => { item.open = expand; if (expand) learningExpandedSubjects.add(item.dataset.learningSubjectPanel); });
+    chapterPanels.forEach(item => { item.open = expand; if (expand) learningExpandedChapters.add(item.dataset.learningChapter); });
+    applyLearningLibraryFilter();
+    return;
+  }
   const nav=event.target.closest('[data-page]');if(nav){event.preventDefault();await navigate(nav.dataset.page);return;}
   const action=event.target.closest('[data-action]');if(action){if(action.dataset.action.startsWith('toggle-milestone:'))return;event.preventDefault();try{await handleAction(action.dataset.action);}catch(error){console.error(error);if(!error.xenlyfSaveNotified)toast(error.message||'Action failed.','error');}}
 });

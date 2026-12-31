@@ -346,3 +346,8 @@ Light mode explicitly opts out of automatic dark-scheme treatment, including mob
 
 ### Version 3.4.9 — Help and Guide numbering
 The study-method guide now keeps its eight-step learning sequence separate from the question-solving loop, examination-preparation stages and worked study-block example. This removes duplicate section numbers without changing the instructions or navigation.
+
+
+### 3.4.15 — Compact Learning library
+
+The Learning subject library is placed nearer the top of the page and uses expandable subject and chapter sections. Search filters by subject, chapter and lecture title. Long lecture lists scroll inside the expanded chapter. Expand all and Collapse all controls are available.

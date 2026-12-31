@@ -406,3 +406,13 @@
 - Preserved the separate eight-step learning sequence and locally numbered sub-sequences.
 - Added build assertions for the corrected Guide heading structure.
 - No content, navigation targets, data schema or saved user data changed.
+
+
+## 3.4.15 — Compact Learning library (31 December 2026)
+
+- Moved the subject library nearer the top of the Learning workspace, immediately after learning priorities.
+- Added two-level subject and chapter disclosure panels. Subject cards stay compact; chapters and their lecture lists open only when needed.
+- Added search across subjects, chapters and individual lecture titles, with matching chapters and lectures brought into view.
+- Added Expand all and Collapse all controls. Expanded subject/chapter choices and the search term survive application re-renders during the current app session.
+- Constrained long lecture lists to an internal scroll area on desktop and mobile so one large chapter does not push the rest of Learning far down the page.
+- No database schema or learning-record changes.

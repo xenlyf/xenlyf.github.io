@@ -1,12 +1,12 @@
-const APP_VERSION = '3.4.14';
-const CACHE_NAME = 'xenlyf-shell-v3.4.14';
+const APP_VERSION = '3.4.15';
+const CACHE_NAME = 'xenlyf-shell-v3.4.15';
 const APP_SHELL = [
   './',
   './index.html',
-  './manifest.webmanifest?v=3.4.14',
-  './assets/js/theme-bootstrap.js?v=3.4.14',
-  './assets/css/app.css?v=3.4.14',
-  './assets/js/app.js?v=3.4.14',
+  './manifest.webmanifest?v=3.4.15',
+  './assets/js/theme-bootstrap.js?v=3.4.15',
+  './assets/css/app.css?v=3.4.15',
+  './assets/js/app.js?v=3.4.15',
   './assets/js/db.js',
   './assets/js/data.js',
   './assets/js/ui.js',
