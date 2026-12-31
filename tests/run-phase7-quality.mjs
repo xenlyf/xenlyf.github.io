@@ -106,7 +106,8 @@ assert.doesNotMatch(source, /link\.click\(\);\s*link\.remove\(\);\s*URL\.revokeO
 // Baseline browser security policy, release metadata and worker cache must agree.
 assert.match(index, /Content-Security-Policy/);
 assert.match(index, /name="referrer" content="strict-origin-when-cross-origin"/);
-assert.equal(manifest.name.includes(packageJson.version), true);
+assert.equal(manifest.name.includes(packageJson.version), false);
+assert.equal(manifest.name, 'XENLYF — Personal Learning & Productivity Workspace');
 assert.match(serviceWorker, new RegExp(`xenlyf-shell-v${packageJson.version.replaceAll('.', '\\.')}`));
 
 // Analytics and search should remain predictable with larger local-first data.

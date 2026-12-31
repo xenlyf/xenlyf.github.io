@@ -1,3 +1,15 @@
+## 3.4.14 — Study timer breaks
+
+Pausing the Study Time timer starts a live break clock. Resuming records the time away and restarts focused time; stopping while paused closes and saves the current break. Saved sessions show focused time separately from individual breaks and total time away. Breaks do not inflate study-time analytics or goals. Existing data remains compatible; no migration or reset is required.
+
+## 3.4.13 — Study Time linked selector filtering
+
+Study Time chapter choices are filtered to the selected subject, and lecture choices are filtered to the selected chapter (or selected subject when no chapter is chosen). The same dependency behavior applies to timer sessions and manual study-session entries. Changing a parent selection clears incompatible child links. No database migration or data reset.
+
+## 3.4.12 — Connected Learning workflow
+
+Learning chapter totals and optional rough estimates generate numbered lecture entries automatically. Completing a lecture opens a same-day notes-consolidation and active-recall checkpoint before reviews can be scheduled. Prepared questions are shown during reviews; preparation time is counted as Active recall and completed review time as Revision in Study Time. Existing lecture data, review history, and local user records are preserved. Website and social preview titles no longer expose the app version.
+
 ## 3.4.11 — Planner test date correction
 
 Corrected the Planner time-slot automated test to use a future date relative to the test run. The previous fixture used a fixed date that became historical, causing the correct Planner behavior (rejecting past dates) to fail the test. No runtime feature or user data changed.
@@ -6,7 +18,7 @@ Corrected the Planner time-slot automated test to use a future date relative to 
 
 Removed internal development-phase wording from the Study Time analytics panel and the Guide. The labels now describe the actual content. No user data or database changes.
 
-# XENLYF 3.4.5
+# XENLYF
 
 ## 3.4.5 — Notification centre and smarter reminders
 

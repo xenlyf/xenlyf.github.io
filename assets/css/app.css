@@ -232,7 +232,10 @@ td strong { font-size:11px; }
 .timer-face { text-align:center; padding:32px 20px 27px; background:var(--surface-2); border-bottom:1px solid var(--line); }
 .timer-time { font:500 clamp(42px,7vw,66px)/1 var(--mono); letter-spacing:-.08em; font-variant-numeric:tabular-nums; margin-bottom:13px; }
 .timer-state { color:var(--muted); font:10px var(--mono); text-transform:uppercase; letter-spacing:.13em; }
-.timer-controls { display:flex; justify-content:center; gap:9px; margin-top:20px; }
+.timer-controls { display:flex; justify-content:center; gap:9px; margin-top:20px; flex-wrap:wrap; }
+.timer-break-current { margin:12px auto 0; color:var(--accent-ink); font:600 12px var(--mono); font-variant-numeric:tabular-nums; }
+.timer-break-summary { margin:7px auto 0; color:var(--muted); font:10px var(--mono); font-variant-numeric:tabular-nums; }
+.timer-break-history { margin:7px auto 0; color:var(--subtle); font-size:10px; }
 .timer-config { padding:18px; display:grid; grid-template-columns:1fr 1fr; gap:12px; }
 .bar-chart { height:160px; display:flex; gap:12px; align-items:flex-end; padding:12px 5px 0; border-bottom:1px solid var(--line); }
 .bar-col { flex:1; min-width:0; height:100%; display:flex; flex-direction:column; justify-content:flex-end; align-items:center; gap:7px; }
@@ -1162,3 +1165,13 @@ html[data-theme="light"] textarea,
 html[data-theme="light"] button {
   color-scheme: only light;
 }
+
+
+/* 3.4.12 learning-preparation checkpoints */
+.lecture-row { flex-wrap: wrap; }
+.lecture-prep-status { display:block; flex-basis:100%; margin:2px 0 0 36px; font-size:11px; line-height:1.35; }
+.lecture-prep-status.needs-prep { color:var(--gold); }
+.lecture-prep-status.prep-ready { color:var(--accent); }
+
+.lecture-source-notes-content { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; color:var(--ink); }
+.lecture-source-notes { margin:0 0 12px; }

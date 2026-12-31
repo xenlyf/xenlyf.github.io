@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   defaultState, studyAnalytics, taskExecutionAnalytics, assessmentAnalytics,
-  learningOutcomeAnalytics, goalProgressAnalytics, productivityRecommendations,
+  learningOutcomeAnalytics, goalProgressAnalytics, productivityRecommendations, studyLinkOptions,
 } from '../assets/js/data.js';
 import { renderPage } from '../assets/js/views.js';
 
@@ -132,5 +132,56 @@ for (const phrase of [
 ]) assert.ok(html.includes(phrase), `Study analytics view includes ${phrase}`);
 assert.match(html, /Only positive, finite saved sessions with valid dates are included/);
 assert.match(html, /not a measure of exam readiness/i);
+
+
+// Study Time link selectors must cascade: chapters by subject, lectures by
+// subject and, once chosen, by chapter. Invalid parent IDs must not leak options.
+const linkedStudyState = defaultState();
+linkedStudyState.subjects = [
+  { id: 'link-physics', name: 'Physics' },
+  { id: 'link-chemistry', name: 'Chemistry' },
+];
+linkedStudyState.chapters = [
+  { id: 'link-mechanics', subjectId: 'link-physics', name: 'Mechanics' },
+  { id: 'link-optics', subjectId: 'link-physics', name: 'Optics' },
+  { id: 'link-stoichiometry', subjectId: 'link-chemistry', name: 'Stoichiometry' },
+];
+linkedStudyState.lectures = [
+  { id: 'link-mechanics-1', chapterId: 'link-mechanics', title: 'Class 1' },
+  { id: 'link-mechanics-2', chapterId: 'link-mechanics', title: 'Class 2' },
+  { id: 'link-optics-1', chapterId: 'link-optics', title: 'Class 1' },
+  { id: 'link-chemistry-1', chapterId: 'link-stoichiometry', title: 'Class 1' },
+];
+const physicsChoices = studyLinkOptions(linkedStudyState, 'link-physics', '');
+assert.deepEqual(physicsChoices.chapters.map(item => item.id), ['link-mechanics', 'link-optics']);
+assert.deepEqual(physicsChoices.lectures.map(item => item.id), ['link-mechanics-1', 'link-mechanics-2', 'link-optics-1']);
+const mechanicsChoices = studyLinkOptions(linkedStudyState, 'link-physics', 'link-mechanics');
+assert.deepEqual(mechanicsChoices.chapters.map(item => item.id), ['link-mechanics', 'link-optics']);
+assert.deepEqual(mechanicsChoices.lectures.map(item => item.id), ['link-mechanics-1', 'link-mechanics-2']);
+const inferredParentChoices = studyLinkOptions(linkedStudyState, '', 'link-stoichiometry');
+assert.equal(inferredParentChoices.subjectId, 'link-chemistry', 'a selected chapter resolves its owning subject');
+assert.deepEqual(inferredParentChoices.lectures.map(item => item.id), ['link-chemistry-1']);
+const staleParentChoices = studyLinkOptions(linkedStudyState, 'link-chemistry', 'link-mechanics');
+assert.equal(staleParentChoices.chapterId, '', 'a chapter from a different subject is discarded');
+assert.deepEqual(staleParentChoices.lectures.map(item => item.id), ['link-chemistry-1']);
+
+linkedStudyState.timer = {
+  ...linkedStudyState.timer,
+  subjectId: 'link-physics',
+  chapterId: 'link-mechanics',
+  lectureId: 'link-mechanics-1',
+};
+const mechanicsTimerMarkup = renderPage(linkedStudyState, 'study');
+const optionValues = (markup, selectId) => {
+  const match = markup.match(new RegExp(`<select id="${selectId}"[^>]*>([\\s\\S]*?)<\\/select>`));
+  assert.ok(match, `Study Time should render ${selectId}`);
+  return [...match[1].matchAll(/<option value="([^"]*)"/g)].map(item => item[1]).filter(Boolean);
+};
+assert.deepEqual(optionValues(mechanicsTimerMarkup, 'timer-chapter'), ['link-mechanics', 'link-optics']);
+assert.deepEqual(optionValues(mechanicsTimerMarkup, 'timer-lecture'), ['link-mechanics-1', 'link-mechanics-2']);
+linkedStudyState.timer.chapterId = '';
+const physicsTimerMarkup = renderPage(linkedStudyState, 'study');
+assert.deepEqual(optionValues(physicsTimerMarkup, 'timer-chapter'), ['link-mechanics', 'link-optics'], 'subject-only selection shows chapters from that subject, not other subjects');
+assert.deepEqual(optionValues(physicsTimerMarkup, 'timer-lecture'), ['link-mechanics-1', 'link-mechanics-2', 'link-optics-1'], 'subject-only selection shows lectures from that subject, not other subjects');
 
 console.log('XENLYF Phase 5 analytics and productivity-intelligence tests passed.');

@@ -333,3 +333,46 @@ The Phase 13 pass recorded above reflects its original execution. During the 3.4
 - Fix: the test now derives a date seven days after the test run and uses it consistently across the slot, conflict, working-hours, and full-day assertions.
 - Product runtime behavior was not changed. No database schema or user data changes.
 - Verification: `npm test` passed all 12 configured test stages on the updated project.
+
+
+## 3.4.12 — Learning, preparation, and Study Time workflow
+
+- Fixed the Learning priority classifier: “Add first lecture” is now limited to chapters with zero lecture records; chapters with existing entries get a continuation action.
+- Confirmed totals and optional estimates generate numbered lecture placeholder records. Estimates are stored separately from confirmed totals and remain excluded from coverage calculations. Existing records are not deleted when counts change.
+- Onboarding now supports optional estimates and creates the same numbered records as the normal chapter form.
+- Completing a lecture opens the same-day preparation gate with the original notes available to reread, a confirmation checkbox, consolidated-notes field, and active-recall questions. Initial same-day and next-day reviews are only created after this checkpoint is completed. Older completed lectures with no recorded checkpoint are normalized to pending preparation; their existing review history is retained, and review scheduling/completion is blocked until the checkpoint is recorded.
+- Review forms show prepared questions and save their duration as Revision in Study Time. Preparation duration is saved as Active recall. Both records are linked to the corresponding learning items.
+- Duration validation occurs before mutations, avoiding partial completion after a validation error.
+- Removed release version strings from document title, Open Graph/Twitter preview titles, and installed-app manifest name.
+- No database schema change or destructive migration.
+- Verification results are recorded after the final test run below.
+
+
+## 3.4.12 — Learning, preparation, and Study Time workflow verification
+
+- `npm test`: **passed**. All 13 chained test commands passed: persistence, smoke, features, connected workflows, Phase 3 learning/revision, Learning preparation/estimates/review-time, Phase 4 operations/recovery, Phase 5 analytics, Phase 6 settings/accessibility, Phase 7 rendered-route/quality, Phase 8 backup, Phase 9 notifications, and build checks.
+- The persistence suite deliberately simulates IndexedDB unavailability and blocked reads; the warning traces are expected fault-injection output, and the suite completed successfully.
+- All `assets/js/*.js`, `sw.js`, and `tests/*.mjs` passed `node --check`.
+- `package.json` and `manifest.webmanifest` parsed as valid JSON. CSS parsed with `tinycss2`: 788 top-level rules, zero parser errors.
+- Build regression checks confirm the document title, Open Graph title, Twitter title, and installed-app manifest name are versionless.
+- No browser-based visual test on a physical device was performed in this environment.
+- Database schema remains version 6. Existing completed lectures with no preparation checkpoint are normalized to `pending` so review progression is not allowed to skip the newly required preparation step; existing review history is preserved. No records are deleted.
+
+## 3.4.13 — Study Time linked selector regression verification
+
+- Added a shared, pure selector filter for subject → chapter → lecture relationships.
+- Verified chapters are restricted to the selected subject; lectures are restricted to the selected chapter; selecting only a subject restricts lectures to that subject's chapters.
+- Verified a selected chapter can resolve its parent subject and a stale chapter ID from another subject is rejected.
+- Rendered timer markup assertions confirm only the valid dependent options are included.
+- Manual-session fields use the same filtering helper and update their child options on parent changes.
+- Automated verification: full `npm test` suite passed after the change; clean ZIP extraction is verified separately for the release.
+- No database migration, schema change or user-data reset.
+
+
+## 3.4.14 — Study timer break tracking verification
+
+- Added separate persisted timer break state (`breakStartedAt`, `breaks`, `breakDurationMs`) with normalization for older backups and sessions.
+- Pausing starts a break; resuming closes and records it; stopping while paused closes the open break and saves it with the session.
+- Focused duration remains the only duration used by study-time analytics and targets. Break records are exposed separately in the timer and recent-session history.
+- Added deterministic regression tests for elapsed break calculations, break closure, persistence normalization, render states, and focus-time exclusion.
+- No database schema migration or user-data reset.

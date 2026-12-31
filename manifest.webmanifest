@@ -1,7 +1,7 @@
 {
-  "name": "XENLYF 3.4.11 \u2014 Personal Operating System",
+  "name": "XENLYF — Personal Learning & Productivity Workspace",
   "short_name": "XENLYF",
-  "description": "A private, local-first workspace for learning, execution, reflection, and direction.",
+  "description": "A private, local-first student workspace for learning, planning, revision, study time, and personal organization.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

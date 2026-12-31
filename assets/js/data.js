@@ -1,4 +1,4 @@
-export const APP_VERSION = '3.4.11';
+export const APP_VERSION = '3.4.14';
 export const STORAGE_SCHEMA = 6;
 
 let formatPreferences = { dateFormat: 'system', timeFormat: 'system', weekStartsOn: 'monday' };
@@ -55,7 +55,10 @@ export function chapterLectureCountLabel(chapter = {}) {
   const mode = chapterLectureCountMode(chapter);
   if (mode === 'known') return `${Math.max(0, Number(chapter.totalLectures) || 0)} planned lectures`;
   if (mode === 'flexible') return 'Flexible learning · no fixed lecture total';
-  return 'Lecture total not known yet';
+  const estimate = Number(chapter.estimatedLectures);
+  return Number.isInteger(estimate) && estimate > 0
+    ? `Approximately ${estimate} lectures · estimate only`
+    : 'Lecture total not known yet';
 }
 
 // Legacy names are kept only to migrate older backups. New workspaces start with
@@ -161,6 +164,38 @@ export const PRINCIPLES = [
 
 export function createId(prefix = 'x') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
+ * Ensure a chapter has the requested number of numbered lecture records.
+ * Existing entries are never renamed or removed; sequence numbers already
+ * present in titles are skipped when creating any missing placeholders.
+ */
+export function ensureLecturePlaceholders(state, chapterRecord, targetCount = 0) {
+  if (!chapterRecord?.id || !Array.isArray(state?.lectures)) return 0;
+  const target = Math.max(0, Math.min(500, Math.floor(Number(targetCount) || 0)));
+  const existing = state.lectures.filter(item => item.chapterId === chapterRecord.id);
+  if (existing.length >= target) return 0;
+  const usedNumbers = new Set(existing.map(item => {
+    const explicit = Number(item.sequenceNumber);
+    if (Number.isInteger(explicit) && explicit > 0) return explicit;
+    const match = /^(?:lecture|class)\s*(?:no\.?\s*)?0*(\d+)\b/i.exec(String(item.title || '').trim());
+    return match ? Number(match[1]) : null;
+  }).filter(Number.isInteger));
+  let generated = 0;
+  let sequence = 1;
+  while (state.lectures.filter(item => item.chapterId === chapterRecord.id).length < target) {
+    while (usedNumbers.has(sequence)) sequence++;
+    state.lectures.push({
+      id: createId('lec'), chapterId: chapterRecord.id,
+      title: `Lecture ${String(sequence).padStart(2, '0')}`,
+      sequenceNumber: sequence, generatedPlaceholder: true,
+      notes: '', status: 'planned', completedAt: null,
+      preparationStatus: 'not-started', createdAt: new Date().toISOString(),
+    });
+    usedNumbers.add(sequence); generated++; sequence++;
+  }
+  return generated;
 }
 
 export function todayKey(date = new Date()) {
@@ -407,7 +442,7 @@ export function rebalanceAdaptiveReviews(state, today = todayKey()) {
 }
 
 export function createInitialReviewSequence(state, lecture, learningDate = todayKey()) {
-  if (!lecture?.id) return [];
+  if (!lecture?.id || lecture.status !== 'completed' || lecture.preparationStatus !== 'ready') return [];
   const existing = state.reviews.some(review => review.lectureId === lecture.id && !review.completedAt);
   if (existing) return [];
   const sequenceId = createId('rseq');
@@ -816,7 +851,7 @@ export function defaultState() {
     academicStages: [], subjects: [], chapters: [], lectures: [], learningResources: [], recalls: [], practices: [], reviews: [],
     exams: [], testResults: [], chapterExamMappings: [], sessions: [], tasks: [], weeklyGoals: [], goals: [], reflections: [],
     vision: [], habits: [], habitLogs: [], observations: [], problems: [],
-    principleLogs: [], timer: { running: false, startedAt: null, elapsedBeforeStart: 0, subjectId: '', chapterId: '', lectureId: '', taskId: '', taskTitle: '', activity: 'general' },
+    principleLogs: [], timer: { running: false, startedAt: null, elapsedBeforeStart: 0, breakStartedAt: null, breaks: [], breakDurationMs: 0, subjectId: '', chapterId: '', lectureId: '', taskId: '', taskTitle: '', activity: 'general' },
     ui: { activePage: 'today', onboardingDismissed: false, onboardingStarted: false, onboardingStep: 0, matrixFilters: { mode: 'exam', examId: '', subjectId: '', stage: 'all', mappingStatus: 'all', query: '', compareExamIds: [], limit: 30 } },
   };
 }
@@ -880,6 +915,11 @@ export function normaliseState(input) {
     // migrate zero / missing totals to Unknown for now.
     const lectureCountMode = suppliedMode || (Number(chapter.totalLectures) > 0 ? 'known' : 'unknown');
     const rawTotal = Number(chapter.totalLectures);
+    const rawEstimate = Number(chapter.estimatedLectures);
+    const estimatedLectures = lectureCountMode === 'unknown' && Number.isInteger(rawEstimate) && rawEstimate > 0 && rawEstimate <= 500 ? rawEstimate : null;
+    if (chapter.estimatedLectures !== undefined && chapter.estimatedLectures !== null && chapter.estimatedLectures !== '' && (!Number.isInteger(rawEstimate) || rawEstimate < 1 || rawEstimate > 500)) {
+      throw new Error('An estimated lecture count must be a whole number from 1 to 500.');
+    }
     const rawLastKnown = Number(chapter.lastKnownTotal);
     const lastKnownTotal = Number.isInteger(rawLastKnown) && rawLastKnown > 0
       ? rawLastKnown
@@ -893,9 +933,9 @@ export function normaliseState(input) {
     }
     if (lectureCountMode === 'known') {
       if (!Number.isInteger(rawTotal) || rawTotal < 1) throw new Error('A known lecture total must be a positive whole number.');
-      return { ...chapter, academicStage, lectureCountMode, totalLectures: rawTotal, lastKnownTotal: rawTotal, prerequisiteIds };
+      return { ...chapter, academicStage, lectureCountMode, totalLectures: rawTotal, estimatedLectures: null, lastKnownTotal: rawTotal, prerequisiteIds };
     }
-    return { ...chapter, academicStage, lectureCountMode, totalLectures: null, lastKnownTotal, prerequisiteIds };
+    return { ...chapter, academicStage, lectureCountMode, totalLectures: null, estimatedLectures, lastKnownTotal, prerequisiteIds };
   });
   const chapterIds = new Set(base.chapters.map(chapter => chapter.id));
   const chapterById = new Map(base.chapters.map(chapter => [chapter.id, chapter]));
@@ -916,7 +956,24 @@ export function normaliseState(input) {
     }
     if (typeof lecture.title !== 'string' || !lecture.title.trim()) throw new Error('Every lecture must have a title.');
     const status = ['planned', 'completed'].includes(lecture.status) ? lecture.status : (lecture.completedAt ? 'completed' : 'planned');
-    return { ...lecture, status };
+    // A completed lecture from an older release has no recorded checkpoint.
+    // Require the same preparation step before it can enter or complete reviews.
+    const preparationStatus = lecture.preparationStatus === 'pending'
+      ? 'pending'
+      : (lecture.preparationStatus === 'ready' || lecture.prepCompletedAt)
+        ? 'ready'
+        : status === 'completed' ? 'pending' : 'not-started';
+    const activeRecallQuestions = Array.isArray(lecture.activeRecallQuestions)
+      ? lecture.activeRecallQuestions.map(question => String(question || '').trim().slice(0, 500)).filter(Boolean).slice(0, 100)
+      : [];
+    return {
+      ...lecture, status, preparationStatus, activeRecallQuestions,
+      consolidatedNotes: typeof lecture.consolidatedNotes === 'string' ? lecture.consolidatedNotes.slice(0, 20000) : '',
+      notesReviewedAt: typeof lecture.notesReviewedAt === 'string' ? lecture.notesReviewedAt : '',
+      prepCompletedAt: typeof lecture.prepCompletedAt === 'string' ? lecture.prepCompletedAt : '',
+      sequenceNumber: Number.isInteger(Number(lecture.sequenceNumber)) && Number(lecture.sequenceNumber) > 0 ? Number(lecture.sequenceNumber) : null,
+      generatedPlaceholder: lecture.generatedPlaceholder === true,
+    };
   });
   const validResourceTypes = ['article', 'video', 'pdf', 'course', 'other'];
   const lectureByIdForResources = new Map(base.lectures.map(lecture => [lecture.id, lecture]));
@@ -1111,6 +1168,14 @@ export function normaliseState(input) {
       endTime: typeof task.endTime === 'string' ? task.endTime : '',
       recurrence: { frequency, interval: Math.max(1, Math.min(52, Number(rawRule.interval) || 1)), weekdays: Array.isArray(rawRule.weekdays) ? rawRule.weekdays.map(Number).filter(day => Number.isInteger(day) && day >= 0 && day <= 6) : [], until: typeof rawRule.until === 'string' ? rawRule.until : '', maxOccurrences: Math.max(0, Number(rawRule.maxOccurrences) || 0), occurrenceNumber: Math.max(1, Number(rawRule.occurrenceNumber) || 1), anchorDay: Math.max(1, Math.min(31, Number(rawRule.anchorDay) || parseDate(task.date)?.getDate() || 1)) }, recurring: frequency };
   });
+  const normalizeBreakRecords = records => (Array.isArray(records) ? records : []).slice(-1000).map(item => {
+    const startedAt = Number(item?.startedAt);
+    const endedAt = Number(item?.endedAt);
+    const rawDuration = Number(item?.durationMs);
+    const durationMs = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : 0;
+    if (!Number.isFinite(startedAt) || startedAt <= 0 || !Number.isFinite(endedAt) || endedAt < startedAt || !durationMs) return null;
+    return { startedAt, endedAt, durationMs };
+  }).filter(Boolean);
   base.sessions = base.sessions.map(session => {
     let subjectId = subjectById.has(session.subjectId) ? session.subjectId : '';
     let chapterId = chapterById.has(session.chapterId) ? session.chapterId : '';
@@ -1121,7 +1186,11 @@ export function normaliseState(input) {
       if (chapterId && chapterId !== linkedLecture.chapterId) lectureId = '';
       else { chapterId = linkedLecture.chapterId; subjectId = chapterById.get(chapterId)?.subjectId || subjectId; }
     }
-    return { ...session, subjectId, chapterId, lectureId };
+    const breaks = normalizeBreakRecords(session.breaks);
+    const recordedBreakMs = breaks.reduce((total, item) => total + item.durationMs, 0);
+    const suppliedBreakMs = Number(session.breakDurationMs);
+    const breakDurationMs = Math.max(recordedBreakMs, Number.isFinite(suppliedBreakMs) ? suppliedBreakMs : 0, 0);
+    return { ...session, subjectId, chapterId, lectureId, breaks, breakDurationMs };
   });
   const lectureDates = new Map(base.lectures.map(item => [item.id, item.completedAt || dateKey(item.createdAt) || todayKey()]));
   base.reviews = base.reviews.map(review => ({ ...review, phase: review.phase || 'legacy', learningDate: review.learningDate || lectureDates.get(review.lectureId) || dateKey(review.createdAt) || dateKey(review.dueDate), targetDate: review.targetDate || review.dueDate, intervalDays: Math.max(0, Number(review.intervalDays) || 0) }));
@@ -1148,7 +1217,14 @@ export function normaliseState(input) {
   base.timer.elapsedAtDayStart = Math.max(0, Number(base.timer.elapsedAtDayStart) || 0);
   if (typeof base.timer.startedAt !== 'number' || !Number.isFinite(base.timer.startedAt)) base.timer.startedAt = null;
   base.timer.startedDate = typeof base.timer.startedDate === 'string' ? base.timer.startedDate : '';
+  base.timer.breaks = normalizeBreakRecords(base.timer.breaks);
+  const recordedTimerBreakMs = base.timer.breaks.reduce((total, item) => total + item.durationMs, 0);
+  const suppliedTimerBreakMs = Number(base.timer.breakDurationMs);
+  base.timer.breakDurationMs = Math.max(recordedTimerBreakMs, Number.isFinite(suppliedTimerBreakMs) ? suppliedTimerBreakMs : 0, 0);
+  const rawBreakStartedAt = Number(base.timer.breakStartedAt);
+  base.timer.breakStartedAt = Number.isFinite(rawBreakStartedAt) && rawBreakStartedAt > 0 ? rawBreakStartedAt : null;
   if (typeof base.timer.running !== 'boolean') base.timer.running = false;
+  if (base.timer.running) base.timer.breakStartedAt = null;
   if (base.timer.running && (base.timer.startedAt === null || !Number.isFinite(base.timer.elapsedBeforeStart))) {
     base.timer.running = false; base.timer.startedAt = null; base.timer.elapsedBeforeStart = 0;
   }
@@ -1275,13 +1351,48 @@ export function learningPriorities(state, date = todayKey()) {
     evidence: chapterLearningEvidence(state, chapter.id, date),
   }));
   const weak = chapters.filter(item => item.evidence.weak).sort((a, b) => b.evidence.evidence.length - a.evidence.evidence.length || (b.evidence.overdueCount - a.evidence.overdueCount));
-  const readyToStart = chapters.filter(item => item.readiness.ready && !item.readiness.complete && !item.evidence.weak);
-  return { overdueReviews: overdue.length, dueReviews: due.length, weak, readyToStart, chapterEvidence: chapters };
+  // Recommend adding a first lecture only when the chapter truly has no lecture records.
+  // Chapters with existing records get a continuation recommendation instead.
+  const readyToStart = chapters.filter(item => item.readiness.ready && !item.readiness.complete && item.readiness.recorded === 0 && !item.evidence.weak);
+  const continueExisting = chapters.filter(item => item.readiness.ready && !item.readiness.complete && item.readiness.recorded > 0 && !item.evidence.weak);
+  return { overdueReviews: overdue.length, dueReviews: due.length, weak, readyToStart, continueExisting, chapterEvidence: chapters };
 }
 
 export function totalChapterLectures(chapterId, state) {
   const chapter = state.chapters.find(c => c.id === chapterId);
   return chapterLectureCountMode(chapter) === 'known' ? Math.max(0, Number(chapter?.totalLectures ?? 0)) : 0;
+}
+
+/**
+ * Return subject/chapter-scoped choices for Study Time link selectors.
+ * A selected chapter also implies its parent subject; a selected chapter limits
+ * lectures to that chapter, while a subject without a selected chapter limits
+ * lectures to that subject only. Invalid/stale parent IDs are safely ignored.
+ */
+export function studyLinkOptions(state, subjectId = '', chapterId = '') {
+  const subjects = state?.subjects || [];
+  const chapters = state?.chapters || [];
+  const lectures = state?.lectures || [];
+  const requestedSubject = subjects.some(item => item.id === subjectId) ? subjectId : '';
+  const selectedChapter = chapters.find(item => item.id === chapterId);
+  const resolvedSubjectId = requestedSubject || selectedChapter?.subjectId || '';
+  const resolvedChapter = selectedChapter && (!resolvedSubjectId || selectedChapter.subjectId === resolvedSubjectId)
+    ? selectedChapter
+    : null;
+  const resolvedChapterId = resolvedChapter?.id || '';
+  const chapterChoices = chapters.filter(item => !resolvedSubjectId || item.subjectId === resolvedSubjectId);
+  const lectureChoices = lectures.filter(item => {
+    const parent = chapters.find(ch => ch.id === item.chapterId);
+    return Boolean(parent)
+      && (!resolvedSubjectId || parent.subjectId === resolvedSubjectId)
+      && (!resolvedChapterId || item.chapterId === resolvedChapterId);
+  });
+  return {
+    subjectId: resolvedSubjectId,
+    chapterId: resolvedChapterId,
+    chapters: chapterChoices,
+    lectures: lectureChoices,
+  };
 }
 
 export function subjectStats(subjectId, state) {
@@ -1341,6 +1452,31 @@ export function currentTimerMs(state) {
   const timer = state.timer || {};
   if (!timer.running || !timer.startedAt) return Number(timer.elapsedBeforeStart || 0);
   return Number(timer.elapsedBeforeStart || 0) + Math.max(0, Date.now() - Number(timer.startedAt));
+}
+
+/** Milliseconds elapsed in the currently open timer break, without counting it as study time. */
+export function currentTimerBreakMs(timer, now = Date.now()) {
+  const startedAt = Number(timer?.breakStartedAt);
+  if (!Number.isFinite(startedAt) || startedAt <= 0) return 0;
+  return Math.max(0, Number(now) - startedAt);
+}
+
+/** Close the current break and retain its start/end/duration in the timer record. */
+export function closeTimerBreak(timer, now = Date.now()) {
+  const source = timer || {};
+  const breaks = Array.isArray(source.breaks) ? [...source.breaks] : [];
+  const currentBreakMs = currentTimerBreakMs(source, now);
+  const startedAt = Number(source.breakStartedAt);
+  if (currentBreakMs > 0 && Number.isFinite(startedAt) && startedAt > 0) {
+    breaks.push({ startedAt, endedAt: Number(now), durationMs: currentBreakMs });
+  }
+  const previousTotal = Math.max(0, Number(source.breakDurationMs) || 0);
+  return {
+    ...source,
+    breaks,
+    breakDurationMs: previousTotal + currentBreakMs,
+    breakStartedAt: null,
+  };
 }
 
 export function dayStudyMs(state, date = todayKey()) {

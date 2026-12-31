@@ -304,7 +304,7 @@ assert.throws(() => normaliseState({
 const reviewState = defaultState();
 reviewState.subjects.push({ id: 'phys', name: 'Physics' });
 reviewState.chapters.push({ id: 'mech', subjectId: 'phys', name: 'Mechanics', totalLectures: 2 });
-const learnedLecture = { id: 'motion', chapterId: 'mech', title: 'Motion', status: 'completed', completedAt: '2026-12-15' };
+const learnedLecture = { id: 'motion', chapterId: 'mech', title: 'Motion', status: 'completed', completedAt: '2026-12-15', preparationStatus: 'ready', prepCompletedAt: '2026-12-15' };
 reviewState.lectures.push(learnedLecture);
 reviewState.exams.push({ id: 'exam-phys', name: 'Physics exam', subjectIds: ['phys'], date: '2027-01-10' });
 const initial = createInitialReviewSequence(reviewState, learnedLecture, '2026-12-15');
@@ -338,7 +338,7 @@ assert.ok(intervals.every(n => Number.isInteger(n) && n >= 1));
 const shortWindowState = defaultState();
 shortWindowState.subjects.push({ id: 'chem', name: 'Chemistry' });
 shortWindowState.chapters.push({ id: 'ch', subjectId: 'chem', name: 'Atomic structure' });
-const shortWindowLecture = { id: 'l-chem', chapterId: 'ch', title: 'Atoms', status: 'completed' };
+const shortWindowLecture = { id: 'l-chem', chapterId: 'ch', title: 'Atoms', status: 'completed', preparationStatus: 'ready', prepCompletedAt: '2026-12-15' };
 shortWindowState.lectures.push(shortWindowLecture);
 shortWindowState.exams.push({ id: 'tomorrow-exam', subjectIds: ['chem'], date: '2026-12-16' });
 const shortSequence = createInitialReviewSequence(shortWindowState, shortWindowLecture, '2026-12-15');

@@ -17,8 +17,10 @@ assert.match(app, /retryOf:/);
 
 // Planner task can have an explicit lecture-completion relationship.
 assert.match(app, /completeLinkedLecture/);
-assert.match(app, /createInitialReviewSequence\(state, linkedLecture/);
-assert.match(app, /Completing this task also completes the linked lecture/);
+assert.match(app, /linkedLecture\.preparationStatus = 'pending'/);
+assert.match(app, /if\(prepareLectureId\) lecturePreparationForm\(prepareLectureId\)/);
+assert.match(app, /createInitialReviewSequence\(state,l,todayKey\(\)\)/);
+assert.match(app, /Completing it opens the same-day notes-consolidation and active-recall question checkpoint/);
 
 // A review-linked Planner task is not allowed to complete via a bare checkbox.
 assert.match(app, /Complete the linked retrieval and record its quality to finish this task/);
@@ -46,7 +48,7 @@ const state = normaliseState(defaultState());
 const today = todayKey();
 state.subjects = [{ id: 'sub-phy', name: 'Physics' }];
 state.chapters = [{ id: 'ch-motion', subjectId: 'sub-phy', name: 'Motion', lectureCountMode: 'unknown' }];
-state.lectures = [{ id: 'lec-motion', chapterId: 'ch-motion', title: 'Motion lecture', status: 'completed' }];
+state.lectures = [{ id: 'lec-motion', chapterId: 'ch-motion', title: 'Motion lecture', status: 'completed', preparationStatus: 'ready', prepCompletedAt: today }];
 state.reviews = [{ id: 'review-motion', lectureId: 'lec-motion', dueDate: today, learningDate: today, phase: 'same-day', completedAt: null }];
 state.tasks = [{ id: 'task-review', title: 'Review motion', date: today, done: false, priority: 'high', reviewId: 'review-motion', subjectId: 'sub-phy', chapterId: 'ch-motion', lectureId: 'lec-motion' }];
 const todayHtml = renderPage(state, 'today');

@@ -1,8 +1,8 @@
 import { loadState, saveState, clearState } from './db.js';
 import {
-  APP_VERSION, defaultState, normaliseState, createId, todayKey, addDays, parseDate, formatDate, formatTime, formatLiveTime, setFormatPreferences, searchWorkspaceRecords, startOfWeek, formatDuration, sortAcademicStages, chapterLectureCountMode,
-  currentTimerMs, dueReviews, dueTaskReminders, reminderLeadMinutes, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams,
-  createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews, normalizeReviewQuality, nextTaskDate, taskTimeConflict, rescheduleLinkedReviewTasks, suggestNextTimeSlot, copyOneOffTasksToNextWeek, reorderAcademicStages, isTaskClosed, prioritizeRecoveryTasks, suggestRecoveryDate, nearestExamDateForLecture, detachDeletedLearningLinks, escapeHTML as e,
+  APP_VERSION, defaultState, normaliseState, createId, ensureLecturePlaceholders, todayKey, addDays, parseDate, formatDate, formatTime, formatLiveTime, setFormatPreferences, searchWorkspaceRecords, startOfWeek, formatDuration, sortAcademicStages, chapterLectureCountMode,
+  currentTimerMs, currentTimerBreakMs, closeTimerBreak, dueReviews, dueTaskReminders, reminderLeadMinutes, subjectStats, lectureLabel, examSubjectIds, detachSubjectFromExams,
+  createInitialReviewSequence, scheduleAfterReview, rebalanceAdaptiveReviews, normalizeReviewQuality, nextTaskDate, taskTimeConflict, rescheduleLinkedReviewTasks, suggestNextTimeSlot, copyOneOffTasksToNextWeek, reorderAcademicStages, isTaskClosed, prioritizeRecoveryTasks, suggestRecoveryDate, nearestExamDateForLecture, detachDeletedLearningLinks, studyLinkOptions, escapeHTML as e,
 } from './data.js';
 import {
   openModal, closeModal, toast, field, selectOptions, confirmDialog, actionButton, icon,
@@ -281,19 +281,25 @@ function bindLectureCountMode(selectName, wrapperId, helpId) {
   const help = $(`#${helpId}`);
   if (!select || !wrapper) return;
   const descriptions = {
-    known: 'Use this when the course, teacher or book gives you a definite number of lessons. The chapter coverage percentage is calculated from this total.',
-    unknown: 'Use this when you expect a finite set of lectures but do not know the total yet. Add lecture records as you study and set the total later.',
-    flexible: 'Use this when you learn from multiple sources or a topic has no meaningful fixed lecture count. XENLYF will track recorded lectures without inventing a percentage.',
+    known: 'Enter the confirmed total. XENLYF will create numbered lecture entries up to this count, without overwriting any entries you already made.',
+    unknown: 'You can leave this blank, or enter a rough estimate (for example 40). XENLYF will create Lecture 1, Lecture 2… entries up to that estimate. The estimate is not treated as confirmed coverage and can be edited later.',
+    flexible: 'Use this when you learn from multiple sources or a topic has no meaningful fixed lecture count. Existing lecture records are kept; add entries as needed.',
   };
   const update = () => {
-    const known = select.value === 'known';
-    wrapper.hidden = !known;
+    const mode = select.value;
+    const enabled = mode !== 'flexible';
+    wrapper.hidden = !enabled;
     const input = wrapper.querySelector('input[name="totalLectures"],input[name="onboardChapterLectures"]');
     if (input) {
-      input.disabled = !known;
-      input.required = known;
+      input.disabled = !enabled;
+      input.required = mode === 'known';
+      input.min = '1';
+      input.max = '500';
+      input.placeholder = mode === 'known' ? 'e.g. 40' : 'Optional rough estimate, e.g. 40';
     }
-    if (help) help.textContent = descriptions[select.value] || descriptions.unknown;
+    const label = wrapper.querySelector('.field > span');
+    if (label) label.textContent = mode === 'known' ? 'Confirmed total lectures' : 'Approximate lecture count (optional)';
+    if (help) help.textContent = descriptions[mode] || descriptions.unknown;
   };
   select.addEventListener('change', update);
   update();
@@ -305,10 +311,10 @@ function chapterForm(subjectId, existing = null) {
   const stages=sortAcademicStages(state.academicStages||[]);
   const stageOptions=[{value:'unassigned',label:'Not assigned'},...stages.map(stage=>({value:stage.id,label:stage.name}))];
   const countMode=existing ? chapterLectureCountMode(existing) : 'unknown';
-  const totalValue=countMode==='known' ? existing?.totalLectures : (existing?.lastKnownTotal ?? '');
+  const totalValue=countMode==='known' ? existing?.totalLectures : (existing?.estimatedLectures ?? existing?.totalLectures ?? '');
   openModal({
     title:existing?'Edit chapter':'Add chapter', subtitle:`Inside ${sub.name}`,
-    content:`${field('Chapter name','name',existing?.name||'','text',{required:true,placeholder:'e.g. Trigonometry'})}${field('Academic stage','academicStage',existing?.academicStage||'unassigned','select',{options:stageOptions,hint:stages.length?'Choose one of your own stages. Stage describes where the concept belongs in your learning path, independently of its exam mappings.':'You have not created any academic stages yet. Leave this unassigned for now or create your own stage below.'})}<div class="field-inline-action"><button type="button" class="text-button" data-action="manage-academic-stages">${icon('layers',13)} Manage / create stages</button></div>${field('Lecture-count approach','lectureCountMode',countMode,'select',{options:[{value:'known',label:'Known total'},{value:'unknown',label:'Unknown for now'},{value:'flexible',label:'Flexible / no fixed total'}]})}<div id="chapter-total-config">${field('Total planned lectures','totalLectures',totalValue??'','number',{min:1,step:1,placeholder:'e.g. 12'})}</div><p class="field-hint" id="chapter-count-mode-help"></p>${(()=>{const candidates=state.chapters.filter(item=>item.id!==existing?.id&&item.subjectId===sub.id);return candidates.length?`<fieldset class="field multi-check-field"><legend>Prerequisite chapters (optional)</legend><div class="multi-check-list">${candidates.map(item=>`<label class="multi-check-option"><input type="checkbox" name="prerequisiteIds" value="${e(item.id)}" ${(existing?.prerequisiteIds||[]).includes(item.id)?'checked':''}><span>${e(item.name)}</span></label>`).join('')}</div><small class="field-hint">Choose chapters that should be understood before this one. Keep this list short and meaningful.</small></fieldset>`:''})()}${field('Important notes','notes',existing?.notes||'','textarea')}`,
+    content:`${field('Chapter name','name',existing?.name||'','text',{required:true,placeholder:'e.g. Trigonometry'})}${field('Academic stage','academicStage',existing?.academicStage||'unassigned','select',{options:stageOptions,hint:stages.length?'Choose one of your own stages. Stage describes where the concept belongs in your learning path, independently of its exam mappings.':'You have not created any academic stages yet. Leave this unassigned for now or create your own stage below.'})}<div class="field-inline-action"><button type="button" class="text-button" data-action="manage-academic-stages">${icon('layers',13)} Manage / create stages</button></div>${field('Lecture-count approach','lectureCountMode',countMode,'select',{options:[{value:'known',label:'Known total'},{value:'unknown',label:'Unknown / rough estimate optional'},{value:'flexible',label:'Flexible / no fixed total'}]})}<div id="chapter-total-config">${field(countMode==='known'?'Confirmed total lectures':'Approximate lecture count (optional)','totalLectures',totalValue??'','number',{min:1,max:500,step:1,placeholder:'e.g. 40'})}</div><p class="field-hint" id="chapter-count-mode-help"></p><p class="field-hint">When a count is entered, XENLYF creates numbered lecture entries automatically. You can rename individual entries and change the total later. Existing lecture records are never deleted by lowering an estimate.</p>${(()=>{const candidates=state.chapters.filter(item=>item.id!==existing?.id&&item.subjectId===sub.id);return candidates.length?`<fieldset class="field multi-check-field"><legend>Prerequisite chapters (optional)</legend><div class="multi-check-list">${candidates.map(item=>`<label class="multi-check-option"><input type="checkbox" name="prerequisiteIds" value="${e(item.id)}" ${(existing?.prerequisiteIds||[]).includes(item.id)?'checked':''}><span>${e(item.name)}</span></label>`).join('')}</div><small class="field-hint">Choose chapters that should be understood before this one. Keep this list short and meaningful.</small></fieldset>`:''})()}${field('Important notes','notes',existing?.notes||'','textarea')}`,
     onSubmit:async fd=>{
       const name=val(fd,'name');if(!name)throw new Error('Add a chapter name.');
       const lectureCountMode=val(fd,'lectureCountMode')||'unknown';
@@ -316,20 +322,29 @@ function chapterForm(subjectId, existing = null) {
       const academicStage=val(fd,'academicStage')||'unassigned';
       if(academicStage!=='unassigned'&&!state.academicStages.some(stage=>stage.id===academicStage))throw new Error('Choose a stage that still exists.');
       const recorded=state.lectures.filter(l=>l.chapterId===existing?.id).length;
+      const rawCount=val(fd,'totalLectures');
       let totalLectures=null;
+      let estimatedLectures=null;
       let lastKnownTotal=existing?.lastKnownTotal??null;
       if(lectureCountMode==='known'){
         totalLectures=num(fd,'totalLectures',0);
-        if(!Number.isInteger(totalLectures)||totalLectures<1)throw new Error('Enter a positive whole-number lecture total, or choose Unknown for now / Flexible.');
-        if(existing&&totalLectures<recorded)throw new Error(`This chapter already contains ${recorded} lecture records. The known total cannot be lower.`);
+        if(!Number.isInteger(totalLectures)||totalLectures<1||totalLectures>500)throw new Error('Enter a confirmed whole-number lecture total from 1 to 500.');
+        if(existing&&totalLectures<recorded)throw new Error(`This chapter already contains ${recorded} lecture records. The confirmed total cannot be lower.`);
         lastKnownTotal=totalLectures;
-      } else if(existing&&chapterLectureCountMode(existing)==='known') {
-        lastKnownTotal=existing.totalLectures;
+      } else if(lectureCountMode==='unknown') {
+        if(rawCount!==''){
+          estimatedLectures=num(fd,'totalLectures',0);
+          if(!Number.isInteger(estimatedLectures)||estimatedLectures<1||estimatedLectures>500)throw new Error('Enter a rough whole-number estimate from 1 to 500, or leave it blank.');
+        }
+        if(existing&&chapterLectureCountMode(existing)==='known') lastKnownTotal=existing.totalLectures;
       }
-      const prerequisiteIds=[...new Set(fd.getAll('prerequisiteIds').map(String))];if(prerequisiteIds.includes(existing?.id))throw new Error('A chapter cannot be its own prerequisite.');const allowedPrerequisites=new Set(state.chapters.filter(item=>item.id!==existing?.id&&item.subjectId===sub.id).map(item=>item.id));if(prerequisiteIds.some(id=>!allowedPrerequisites.has(id)))throw new Error('Choose valid prerequisite chapters from this subject.');const reaches=(from,target,seen=new Set())=>{if(from===target)return true;if(seen.has(from))return false;seen.add(from);const node=state.chapters.find(item=>item.id===from);return (node?.prerequisiteIds||[]).some(next=>reaches(next,target,seen));};if(existing&&prerequisiteIds.some(id=>reaches(id,existing.id)))throw new Error('This prerequisite would create a circular dependency.');const values={name,academicStage,lectureCountMode,totalLectures,lastKnownTotal,prerequisiteIds,notes:val(fd,'notes')};
-      if(existing)Object.assign(existing,values);
-      else state.chapters.push({id:createId('ch'),subjectId:sub.id,...values,createdAt:new Date().toISOString()});
-      await persist();toast(existing?'Chapter updated.':'Chapter added.');
+      const prerequisiteIds=[...new Set(fd.getAll('prerequisiteIds').map(String))];if(prerequisiteIds.includes(existing?.id))throw new Error('A chapter cannot be its own prerequisite.');const allowedPrerequisites=new Set(state.chapters.filter(item=>item.id!==existing?.id&&item.subjectId===sub.id).map(item=>item.id));if(prerequisiteIds.some(id=>!allowedPrerequisites.has(id)))throw new Error('Choose valid prerequisite chapters from this subject.');const reaches=(from,target,seen=new Set())=>{if(from===target)return true;if(seen.has(from))return false;seen.add(from);const node=state.chapters.find(item=>item.id===from);return (node?.prerequisiteIds||[]).some(next=>reaches(next,target,seen));};if(existing&&prerequisiteIds.some(id=>reaches(id,existing.id)))throw new Error('This prerequisite would create a circular dependency.');const values={name,academicStage,lectureCountMode,totalLectures,estimatedLectures,lastKnownTotal,prerequisiteIds,notes:val(fd,'notes')};
+      let savedChapter;
+      if(existing){Object.assign(existing,values);savedChapter=existing;}
+      else {savedChapter={id:createId('ch'),subjectId:sub.id,...values,createdAt:new Date().toISOString()};state.chapters.push(savedChapter);}
+      const targetEntries=lectureCountMode==='known'?totalLectures:lectureCountMode==='unknown'?estimatedLectures:0;
+      const generated=ensureLecturePlaceholders(state,savedChapter,targetEntries||0);
+      await persist();toast(`${existing?'Chapter updated.':'Chapter added.'}${generated?` ${generated} numbered lecture entr${generated===1?'y':'ies'} created.`:''}`);
     },
   });
   bindLectureCountMode('lectureCountMode','chapter-total-config','chapter-count-mode-help');
@@ -369,6 +384,43 @@ function academicStageForm(existing=null) {
 function lectureForm(chapterId, existing = null) {
   const ch=chapter(chapterId||existing?.chapterId); if(!ch)return toast('Choose a chapter first.','error');
   openModal({title:existing?'Edit lecture':'Add lecture',subtitle:`${subject(ch.subjectId)?.name||'Subject'} · ${ch.name}`,content:`${field('Lecture title or number','title',existing?.title||'','text',{required:true,placeholder:'e.g. Lecture 01 — Limits'})}${field('Study notes','notes',existing?.notes||'','textarea')}`,onSubmit:async fd=>{const title=val(fd,'title');if(!title)throw new Error('Add a lecture title.');if(existing)Object.assign(existing,{title,notes:val(fd,'notes')});else state.lectures.push({id:createId('lec'),chapterId:ch.id,title,notes:val(fd,'notes'),status:'planned',createdAt:new Date().toISOString(),completedAt:null});await persist();toast(existing?'Lecture updated.':'Lecture added.');}});
+}
+
+function lecturePreparationForm(lectureId) {
+  const l=lecture(lectureId);
+  if(!l) return toast('Lecture not found.','error');
+  if(l.status!=='completed') return toast('Mark the lecture complete before preparing it for review.','error');
+  const questions=(l.activeRecallQuestions||[]).join('\n');
+  const startedAt=Date.now();
+  const previousReviewCount=state.reviews.filter(review=>review.lectureId===l.id).length;
+  openModal({
+    title:l.prepCompletedAt?'Review preparation checklist':'Prepare this lecture for review',
+    subtitle:`${lectureLabel(l,state)} · finish these steps on the day you study the lecture. Reviews are not scheduled until this preparation is saved.`,
+    wide:true,
+    content:`${l.notes?`<details class="example-details lecture-source-notes"><summary>Open the original lecture notes to reread</summary><div class="example-body"><pre class="lecture-source-notes-content">${e(l.notes)}</pre></div></details>`:''}${field('I have reread my notes and consolidated the key ideas','notesReviewed',Boolean(l.notesReviewedAt),'checkbox')}${field('Consolidated notes / key ideas','consolidatedNotes',l.consolidatedNotes||'','textarea',{required:true,rows:5,placeholder:'Rewrite the core ideas in your own words. Include definitions, derivations, diagrams to revisit, and common mistakes.'})}${field('Active-recall questions (one per line)','activeRecallQuestions',questions,'textarea',{required:true,rows:6,placeholder:'What is the central idea?\nWhy does this method work?\nWhen would I use it?\nWhat are the common traps?'})}${field('Preparation time in minutes (optional override)','minutes','','number',{min:0,step:1,placeholder:'Leave blank to use time spent in this form'})}<p class="field-hint">Workflow: finish the lecture → reread and consolidate notes → write questions you can answer without looking → save. XENLYF then schedules the same-day and next-day retrieval checks. Existing review history is kept. The preparation time is recorded as Active recall in Study Time; enter a number only to override the elapsed form time.</p>`,
+    submitLabel:l.prepCompletedAt?'Save preparation':'Complete preparation & schedule reviews',
+    onSubmit:async fd=>{
+      if(!checked(fd,'notesReviewed')) throw new Error('Confirm that you have reread and consolidated your notes.');
+      const consolidatedNotes=val(fd,'consolidatedNotes');
+      if(!consolidatedNotes) throw new Error('Add your consolidated notes or key ideas before scheduling reviews.');
+      const activeRecallQuestions=val(fd,'activeRecallQuestions').split('\n').map(item=>item.trim()).filter(Boolean).slice(0,100);
+      if(!activeRecallQuestions.length) throw new Error('Write at least one active-recall question, one per line.');
+      let durationMs;
+      const rawMinutes=val(fd,'minutes');
+      if(rawMinutes!=='') durationMs=num(fd,'minutes',0)*60000;
+      else durationMs=Date.now()-startedAt;
+      if(durationMs>4*60*60*1000&&rawMinutes==='') throw new Error('This form was open for over four hours. Enter the actual focused preparation minutes to avoid recording idle time.');
+      l.consolidatedNotes=consolidatedNotes.slice(0,20000);
+      l.activeRecallQuestions=activeRecallQuestions;
+      l.notesReviewedAt=new Date().toISOString();
+      l.prepCompletedAt=todayKey();
+      l.preparationStatus='ready';
+      const tracked=recordLearningSession({lectureId:l.id,activity:'recall',durationMs,notes:'Same-day notes consolidation and active-recall question preparation',source:'lecture-preparation'});
+      const created=previousReviewCount===0?createInitialReviewSequence(state,l,todayKey()):[];
+      await persist();
+      toast(`${l.activeRecallQuestions.length} active-recall question(s) saved.${created.length?` ${created.length} review(s) scheduled.`:' Existing review history was preserved.'}${tracked?' Preparation time added to Study Time.':''}`);
+    },
+  });
 }
 
 function learningResourceForm(existing = null, defaults = {}) {
@@ -427,7 +479,8 @@ function lectureActions(id) {
   const l=lecture(id); if(!l)return;
   const recallCount=state.recalls.filter(r=>r.lectureId===id).length;
   const practiceCount=state.practices.filter(p=>p.lectureId===id).length;
-  showModalActions(l.title,`${lectureLabel(l,state)} · ${l.status==='completed'?'Completed':'Not completed'} · ${recallCount} recall sessions · ${practiceCount} practice records`,[
+  showModalActions(l.title,`${lectureLabel(l,state)} · ${l.status==='completed'?'Completed':'Not completed'} · ${(l.activeRecallQuestions||[]).length} prepared questions · ${recallCount} recall sessions · ${practiceCount} practice records`,[
+    ...(l.status==='completed'?[{label:l.prepCompletedAt?'Edit notes & recall questions':'Prepare notes & recall questions',action:`prepare-lecture:${id}`}]:[]),
     {label:'Record active recall',action:`new-recall:${id}`},
     {label:'Record question practice',action:`new-practice-lecture:${id}`},
     {label:'Edit lecture',action:`edit-lecture:${id}`},
@@ -440,6 +493,20 @@ function qualityOptions() {
 }
 
 function titleQuality(q){return ({again:'Again',hard:'Hard',good:'Good',easy:'Easy',difficult:'Again',partial:'Hard',strong:'Good'})[q]||'Hard';}
+
+function recordLearningSession({ lectureId, activity, durationMs, notes, source, reviewId = '' }) {
+  const duration = Number(durationMs);
+  if (!Number.isFinite(duration) || duration < 5000) return false;
+  const l=lecture(lectureId);
+  const ch=chapter(l?.chapterId);
+  state.sessions.push({
+    id:createId('sess'), date:todayKey(), durationMs:Math.round(duration),
+    activity, subjectId:ch?.subjectId||'', chapterId:ch?.id||'', lectureId:l?.id||'',
+    taskId:'', taskTitle:'', notes:String(notes||''), source, reviewId,
+    createdAt:new Date().toISOString(),
+  });
+  return true;
+}
 
 function completeReviewRecord(review, {quality, remembered='', forgotten='', notes='', date=todayKey(), attempts=1}) {
   const normalized = normalizeReviewQuality(quality);
@@ -458,6 +525,7 @@ function completeReviewRecord(review, {quality, remembered='', forgotten='', not
 
 function recallForm(lectureId) {
   const l=lecture(lectureId); if(!l)return toast('Lecture not found.','error');
+  if(l.status!=='completed'||l.preparationStatus!=='ready') return toast('Complete the lecture, reread and consolidate its notes, and prepare active-recall questions before reviewing it.','error');
   openModal({title:'Record active recall',subtitle:`Retrieve first, then compare with your notes · ${l.title}`,content:`${dateInput()}${field('Recall quality','quality','good','select',{options:qualityOptions()})}${field('Attempts / sessions','attempts',1,'number',{min:1,step:1})}${field('Concepts remembered','remembered','','textarea',{placeholder:'What did you retrieve without looking?'})}${field('Concepts forgotten or misunderstood','forgotten','','textarea',{placeholder:'What needs attention?'})}${field('Next review note','nextNote','','textarea',{placeholder:'What should you test next time?'})}<p class="field-hint">New learning is checked the same day and the next day. After that, retrieval quality adjusts the interval. Later reviews are scheduled no later than the nearest exam for this subject.</p>`,onSubmit:async fd=>{
     const date=val(fd,'date')||todayKey();const quality=val(fd,'quality');const attempts=num(fd,'attempts',1);
     let pending=state.reviews.filter(r=>r.lectureId===l.id&&!r.completedAt&&r.dueDate<=date).sort((a,b)=>String(b.learningDate||'').localeCompare(String(a.learningDate||'')))[0];
@@ -522,7 +590,11 @@ function practiceForm({ lectureId = '', chapterId = '', existing = null, retryFr
 
 function reviewCompleteForm(id) {
   const r=state.reviews.find(x=>x.id===id);if(!r)return;const l=lecture(r.lectureId);
-  openModal({title:'Complete active review',subtitle:`${l?.title||'Lecture'} · retrieve before you reopen notes`,content:`${field('Recall quality','quality','good','select',{options:qualityOptions()})}${field('Concepts retrieved','remembered','','textarea',{placeholder:'What could you explain without looking?'})}${field('Concepts still unclear','forgotten','','textarea',{placeholder:'What needs another attempt?'})}${field('Next review note','notes','','textarea',{placeholder:'What should you test next time?'})}<p class="field-hint">Rate retrieval honestly: Again = could not retrieve; Hard = correct but difficult; Good = correct with normal effort; Easy = fluent and complete. After the same-day and next-day checks, FSRS-7 updates the memory estimate and suggests a future date at a 90% target retrievability. The queue may move older items later when a day is full, but never beyond the nearest linked exam.</p>`,onSubmit:async fd=>{const quality=val(fd,'quality');const next=completeReviewRecord(r,{quality,remembered:val(fd,'remembered'),forgotten:val(fd,'forgotten'),notes:val(fd,'notes'),date:todayKey()});await persist();toast(next?`Review saved. Next suggested review: ${formatDate(next.dueDate)}.`:'Review saved. No further review was scheduled beyond the exam date.');}});
+  if(!l||l.status!=='completed'||l.preparationStatus!=='ready') return toast('Complete the lecture preparation checklist before reviewing it.','error');
+  const startedAt=Date.now();
+  const questions=(l?.activeRecallQuestions||[]).map((question,index)=>`<li>${e(question)}</li>`).join('');
+  const questionMarkup=questions?`<details class="example-details" open><summary>Prepared active-recall questions · answer from memory first</summary><div class="example-body"><ol>${questions}</ol></div></details>`:'';
+  openModal({title:'Complete active review',subtitle:`${l?.title||'Lecture'} · retrieve before you reopen notes`,wide:true,content:`${questionMarkup}${field('Recall quality','quality','good','select',{options:qualityOptions()})}${field('Concepts retrieved / answers to the prepared questions','remembered','','textarea',{placeholder:'Answer the questions from memory. What could you explain without looking?'})}${field('Concepts still unclear','forgotten','','textarea',{placeholder:'Which prepared questions could you not answer confidently?'})}${field('Next review note','notes','','textarea',{placeholder:'What should you test next time?'})}${field('Minutes spent (optional override)','minutes','','number',{min:0,step:1,placeholder:'Leave blank to use elapsed time in this review form'})}<p class="field-hint">The review is timed from when this form opens and saved automatically as a Revision session in Study Time when you submit. Enter minutes to override elapsed time if you were interrupted. Rate retrieval honestly: Again = could not retrieve; Hard = correct but difficult; Good = correct with normal effort; Easy = fluent and complete. After the same-day and next-day checks, FSRS-7 updates the memory estimate at a 90% target retrievability.</p>`,onSubmit:async fd=>{const quality=val(fd,'quality');const rawMinutes=val(fd,'minutes');const durationMs=rawMinutes!==''?num(fd,'minutes',0)*60000:Date.now()-startedAt;if(durationMs>4*60*60*1000&&rawMinutes==='')throw new Error('This form was open for over four hours. Enter the actual focused review minutes to avoid recording idle time.');const next=completeReviewRecord(r,{quality,remembered:val(fd,'remembered'),forgotten:val(fd,'forgotten'),notes:val(fd,'notes'),date:todayKey()});const tracked=recordLearningSession({lectureId:l?.id,activity:'revision',durationMs,notes:`Retrieval review · ${r.phase||'scheduled review'}`,source:'review',reviewId:r.id});await persist();toast(`${next?`Review saved. Next suggested review: ${formatDate(next.dueDate)}.`:'Review saved. No further review was scheduled beyond the exam date.'}${tracked?' Review time added to Study Time.':''}`);}});
 }
 
 
@@ -536,8 +608,10 @@ function planReviewInPlanner(reviewId) {
 }
 
 function manualReviewForm() {
-  if(!state.lectures.length)return toast('Add a lecture before scheduling a review.','error');
-  openModal({title:'Schedule a review',content:`${lecturesSelect()}${field('Due date','dueDate',todayKey(),'date',{required:true})}${field('Reason','reason','Planned retrieval','text')}`,onSubmit:async fd=>{const dueDate=val(fd,'dueDate');state.reviews.push({id:createId('rev'),lectureId:val(fd,'lectureId'),phase:'manual',learningDate:dueDate,targetDate:dueDate,dueDate,reason:val(fd,'reason'),intervalDays:2,completedAt:null,createdAt:new Date().toISOString()});await persist();toast('Review scheduled.');}});
+  const eligibleLectures=state.lectures.filter(item=>item.status==='completed'&&item.preparationStatus==='ready');
+  if(!eligibleLectures.length)return toast('Complete the notes and active-recall preparation checkpoint for a lecture before scheduling its review.','error');
+  const lectureOptions=eligibleLectures.map(item=>({id:item.id,name:lectureLabel(item,state)}));
+  openModal({title:'Schedule a review',content:`${field('Lecture','lectureId',eligibleLectures[0].id,'select',{options:lectureOptions,required:true})}${field('Due date','dueDate',todayKey(),'date',{required:true})}${field('Reason','reason','Planned retrieval','text')}`,onSubmit:async fd=>{const dueDate=val(fd,'dueDate');const selected=lecture(val(fd,'lectureId'));if(!selected||selected.preparationStatus==='pending')throw new Error('Complete the lecture preparation checkpoint before scheduling this review.');state.reviews.push({id:createId('rev'),lectureId:selected.id,phase:'manual',learningDate:dueDate,targetDate:dueDate,dueDate,reason:val(fd,'reason'),intervalDays:2,completedAt:null,createdAt:new Date().toISOString()});await persist();toast('Review scheduled.');}});
 }
 
 function weeklyGoalForm(weekStart) {
@@ -550,7 +624,7 @@ function taskForm(existing=null, dateOverride='', pillarOverride='', reviewOverr
   const rule=t?.recurrence || {frequency:oldFrequency,interval:1,weekdays:[],until:'',maxOccurrences:0,occurrenceNumber:1};
   const weekdays=[{value:1,label:'Mon'},{value:2,label:'Tue'},{value:3,label:'Wed'},{value:4,label:'Thu'},{value:5,label:'Fri'},{value:6,label:'Sat'},{value:0,label:'Sun'}];
   const dayChecks=`<div class="field"><span>Repeat on these days (for selected days)</span><div class="weekday-checks">${weekdays.map(day=>`<label class="checkbox-field"><input type="checkbox" name="repeatWeekdays" value="${day.value}" ${rule.weekdays?.includes(day.value)?'checked':''}><span>${day.label}</span></label>`).join('')}</div></div>`;
-  openModal({title:t?'Edit task':'Add a task',subtitle:'Give the action a date, a realistic time block, and an optional repeat rule.',wide:true,content:`${field('Task','title',t?.title||(reviewOverride?`Review: ${lecture(reviewOverride.lectureId)?.title||'Study item'}`:''),'text',{required:true,placeholder:'e.g. Solve 20 Mechanics problems'})}${field('Date','date',t?.date||dateOverride||todayKey(),'date',{required:true})}<div class="form-grid">${field('Priority','priority',t?.priority||'medium','select',{options:[{value:'high',label:'High'},{value:'medium',label:'Medium'},{value:'low',label:'Low'}]})}${field('Life pillar','pillar',t?.pillar||pillarOverride,'select',{options:[{value:'',label:'Not assigned'},{value:'rich',label:'Wealth'},{value:'muscular',label:'Strength'},{value:'intelligent',label:'Intelligence'}]})}</div><div class="form-grid">${field('Category','category',t?.category||(reviewOverride?'Review':''),'text',{placeholder:'e.g. Study, admin, training'})}${field('Start time (optional)','startTime',t?.startTime||'','time')}</div><section class="reflection-box"><h3>Learning link (optional)</h3><p class="field-hint">Connect this task to a subject, chapter or lecture. You can then start a linked study session directly from Planner.</p>${field('Subject','subjectId',t?.subjectId||chapter(reviewOverride?.lectureId?lecture(reviewOverride.lectureId)?.chapterId:'')?.subjectId||'','select',{options:selectOptions(state.subjects)})}${field('Chapter','chapterId',t?.chapterId||lecture(reviewOverride?.lectureId)?.chapterId||'','select',{options:selectOptions(state.chapters.map(item=>({id:item.id,name:`${subject(item.subjectId)?.name||'Subject'} · ${item.name}`})))})}${field('Lecture','lectureId',t?.lectureId||reviewOverride?.lectureId||'','select',{options:selectOptions(state.lectures.map(item=>({id:item.id,name:lectureLabel(item,state)})))})}${!reviewOverride&&!t?.reviewId?field('Completing this task also completes the linked lecture','completeLinkedLecture',t?.completeLinkedLecture===true,'checkbox',{hint:'Use only when this task represents finishing that lecture. Completing the task will mark the lecture complete and schedule its initial reviews.'}):''}</section>${reviewOverride?`<input type="hidden" name="reviewId" value="${e(reviewOverride.id)}"><div class="field-hint">This task is linked to a scheduled review. Completing the review with a retrieval rating will complete the Planner task too.</div>`:t?.reviewId?`<input type="hidden" name="reviewId" value="${e(t.reviewId)}">`:''}<div class="reflection-box task-timebox"><h3>Time block</h3><div class="form-grid">${field('End time','endTime',t?.endTime||'','time')}${field('Suggested block length','suggestDuration',60,'select',{options:[{value:30,label:'30 minutes'},{value:45,label:'45 minutes'},{value:60,label:'60 minutes'},{value:90,label:'90 minutes'},{value:120,label:'2 hours'},{value:150,label:'2.5 hours'},{value:180,label:'3 hours'}]})}</div><div class="header-actions" style="margin:5px 0 9px"><button type="button" class="button button-secondary button-small" data-action="suggest-task-time">${icon('clock',14)} Find next free slot</button></div><p class="field-hint">Choose a start and end time yourself, or use the suggestion to find the next free block between 07:00 and 22:00. The app checks existing tasks, rejects overlaps, and shows the duration in your weekly plan. Leave both times blank for flexible work.</p></div><section class="reflection-box task-recurrence"><h3>Repeat schedule</h3><p class="field-hint">Choose a repeat pattern. Open advanced options for intervals and stop conditions.</p>${field('Repeat','repeatFrequency',rule.frequency||'none','select',{options:[{value:'none',label:'Does not repeat'},{value:'daily',label:'Daily'},{value:'weekly',label:'Weekly'},{value:'weekdays',label:'Weekdays (Mon–Fri)'},{value:'custom',label:'Selected weekdays'},{value:'monthly',label:'Monthly'}]})}<details class="example-details advanced-repeat" ${rule.frequency==='custom'||rule.until||rule.maxOccurrences||Number(rule.interval)>1?'open':''}><summary>Advanced recurrence options</summary><div class="form-grid">${field('Repeat every N days / weeks / months','repeatInterval',rule.interval||1,'number',{min:1,max:52,step:1,hint:'Daily uses days; weekly patterns use weeks; monthly uses months.'})}${field('Maximum occurrences (0 = unlimited)','repeatMax',rule.maxOccurrences||0,'number',{min:0,max:500,step:1})}</div>${dayChecks}<div class="form-grid">${field('Stop on date (optional)','repeatUntil',rule.until||'','date') }<div class="field"><span>How the series advances</span><p class="field-hint">The next occurrence is created when you complete this one. Monthly repeats use the same day number, or the last day of shorter months.</p></div></div><p class="field-hint">Example: selected weekdays Mon/Wed/Fri, every 2 weeks, stop on 30 June, maximum 20 occurrences.</p></details></section>${field('Notes','notes',t?.notes||'','textarea')}`,onSubmit:async fd=>{
+  openModal({title:t?'Edit task':'Add a task',subtitle:'Give the action a date, a realistic time block, and an optional repeat rule.',wide:true,content:`${field('Task','title',t?.title||(reviewOverride?`Review: ${lecture(reviewOverride.lectureId)?.title||'Study item'}`:''),'text',{required:true,placeholder:'e.g. Solve 20 Mechanics problems'})}${field('Date','date',t?.date||dateOverride||todayKey(),'date',{required:true})}<div class="form-grid">${field('Priority','priority',t?.priority||'medium','select',{options:[{value:'high',label:'High'},{value:'medium',label:'Medium'},{value:'low',label:'Low'}]})}${field('Life pillar','pillar',t?.pillar||pillarOverride,'select',{options:[{value:'',label:'Not assigned'},{value:'rich',label:'Wealth'},{value:'muscular',label:'Strength'},{value:'intelligent',label:'Intelligence'}]})}</div><div class="form-grid">${field('Category','category',t?.category||(reviewOverride?'Review':''),'text',{placeholder:'e.g. Study, admin, training'})}${field('Start time (optional)','startTime',t?.startTime||'','time')}</div><section class="reflection-box"><h3>Learning link (optional)</h3><p class="field-hint">Connect this task to a subject, chapter or lecture. You can then start a linked study session directly from Planner.</p>${field('Subject','subjectId',t?.subjectId||chapter(reviewOverride?.lectureId?lecture(reviewOverride.lectureId)?.chapterId:'')?.subjectId||'','select',{options:selectOptions(state.subjects)})}${field('Chapter','chapterId',t?.chapterId||lecture(reviewOverride?.lectureId)?.chapterId||'','select',{options:selectOptions(state.chapters.map(item=>({id:item.id,name:`${subject(item.subjectId)?.name||'Subject'} · ${item.name}`})))})}${field('Lecture','lectureId',t?.lectureId||reviewOverride?.lectureId||'','select',{options:selectOptions(state.lectures.map(item=>({id:item.id,name:lectureLabel(item,state)})))})}${!reviewOverride&&!t?.reviewId?field('Completing this task also completes the linked lecture','completeLinkedLecture',t?.completeLinkedLecture===true,'checkbox',{hint:'Use only when this task represents finishing that lecture. Completing it opens the same-day notes-consolidation and active-recall question checkpoint; reviews are scheduled only after you finish that preparation.'}):''}</section>${reviewOverride?`<input type="hidden" name="reviewId" value="${e(reviewOverride.id)}"><div class="field-hint">This task is linked to a scheduled review. Completing the review with a retrieval rating will complete the Planner task too.</div>`:t?.reviewId?`<input type="hidden" name="reviewId" value="${e(t.reviewId)}">`:''}<div class="reflection-box task-timebox"><h3>Time block</h3><div class="form-grid">${field('End time','endTime',t?.endTime||'','time')}${field('Suggested block length','suggestDuration',60,'select',{options:[{value:30,label:'30 minutes'},{value:45,label:'45 minutes'},{value:60,label:'60 minutes'},{value:90,label:'90 minutes'},{value:120,label:'2 hours'},{value:150,label:'2.5 hours'},{value:180,label:'3 hours'}]})}</div><div class="header-actions" style="margin:5px 0 9px"><button type="button" class="button button-secondary button-small" data-action="suggest-task-time">${icon('clock',14)} Find next free slot</button></div><p class="field-hint">Choose a start and end time yourself, or use the suggestion to find the next free block between 07:00 and 22:00. The app checks existing tasks, rejects overlaps, and shows the duration in your weekly plan. Leave both times blank for flexible work.</p></div><section class="reflection-box task-recurrence"><h3>Repeat schedule</h3><p class="field-hint">Choose a repeat pattern. Open advanced options for intervals and stop conditions.</p>${field('Repeat','repeatFrequency',rule.frequency||'none','select',{options:[{value:'none',label:'Does not repeat'},{value:'daily',label:'Daily'},{value:'weekly',label:'Weekly'},{value:'weekdays',label:'Weekdays (Mon–Fri)'},{value:'custom',label:'Selected weekdays'},{value:'monthly',label:'Monthly'}]})}<details class="example-details advanced-repeat" ${rule.frequency==='custom'||rule.until||rule.maxOccurrences||Number(rule.interval)>1?'open':''}><summary>Advanced recurrence options</summary><div class="form-grid">${field('Repeat every N days / weeks / months','repeatInterval',rule.interval||1,'number',{min:1,max:52,step:1,hint:'Daily uses days; weekly patterns use weeks; monthly uses months.'})}${field('Maximum occurrences (0 = unlimited)','repeatMax',rule.maxOccurrences||0,'number',{min:0,max:500,step:1})}</div>${dayChecks}<div class="form-grid">${field('Stop on date (optional)','repeatUntil',rule.until||'','date') }<div class="field"><span>How the series advances</span><p class="field-hint">The next occurrence is created when you complete this one. Monthly repeats use the same day number, or the last day of shorter months.</p></div></div><p class="field-hint">Example: selected weekdays Mon/Wed/Fri, every 2 weeks, stop on 30 June, maximum 20 occurrences.</p></details></section>${field('Notes','notes',t?.notes||'','textarea')}`,onSubmit:async fd=>{
     const title=val(fd,'title');if(!title)throw new Error('Add a task title.');
     const date=val(fd,'date');const startTime=val(fd,'startTime');const endTime=val(fd,'endTime');const linkedSubjectId=val(fd,'subjectId');const linkedChapterId=val(fd,'chapterId');const linkedLectureId=val(fd,'lectureId');const linkedChapter=chapter(linkedChapterId||lecture(linkedLectureId)?.chapterId);if(linkedSubjectId&&linkedChapter&&linkedChapter.subjectId!==linkedSubjectId)throw new Error('The selected chapter does not belong to the selected subject.');if(linkedLectureId&&lecture(linkedLectureId)?.chapterId!==linkedChapter?.id)throw new Error('The selected lecture does not belong to the selected chapter.');
     if(Boolean(startTime)!==Boolean(endTime))throw new Error('Set both a start and end time, or leave both blank.');
@@ -760,13 +834,16 @@ async function toggleTask(id) {
     return;
   }
   t.done = !t.done;
+  let prepareLectureId = '';
   if (t.done && t.completeLinkedLecture && t.lectureId) {
     const linkedLecture = lecture(t.lectureId);
     if (linkedLecture && linkedLecture.status !== 'completed') {
       linkedLecture.status = 'completed';
       linkedLecture.completedAt = todayKey();
-      const created = createInitialReviewSequence(state, linkedLecture, linkedLecture.completedAt);
-      if (created.length) toast(`Linked lecture completed. ${created.length} initial review${created.length === 1 ? '' : 's'} scheduled.`);
+      if (!linkedLecture.prepCompletedAt) {
+        linkedLecture.preparationStatus = 'pending';
+        prepareLectureId = linkedLecture.id;
+      }
     }
   }
   if (t.done) {
@@ -783,6 +860,7 @@ async function toggleTask(id) {
   }
   await persist();
   toast(t.done ? 'Task completed.' : 'Task reopened.');
+  if(prepareLectureId) lecturePreparationForm(prepareLectureId);
 }
 
 function chapterExamMappingForm(chapterId, examId) {
@@ -852,10 +930,62 @@ function testResultForm(examId) {
   }});
 }
 
+function updateStudySessionLinkFields(wrapper, changed = '') {
+  const subjectSelect = wrapper?.querySelector('[name="subjectId"]');
+  const chapterSelect = wrapper?.querySelector('[name="chapterId"]');
+  const lectureSelect = wrapper?.querySelector('[name="lectureId"]');
+  if (!subjectSelect || !chapterSelect || !lectureSelect) return;
+
+  let subjectId = subjectSelect.value;
+  let chapterId = chapterSelect.value;
+  let lectureId = lectureSelect.value;
+
+  if (changed === 'subject' && !subjectId) {
+    // An unassigned session cannot keep a chapter or lecture relationship.
+    chapterId = '';
+    lectureId = '';
+  } else if (changed === 'chapter') {
+    if (!chapterId) lectureId = '';
+    else subjectId = chapter(chapterId)?.subjectId || subjectId;
+  } else if (changed === 'lecture' && lectureId) {
+    const selectedLecture = lecture(lectureId);
+    const parentChapter = chapter(selectedLecture?.chapterId);
+    if (parentChapter) {
+      subjectId = parentChapter.subjectId;
+      chapterId = parentChapter.id;
+    }
+  }
+
+  const choices = studyLinkOptions(state, subjectId, chapterId);
+  subjectSelect.value = choices.subjectId;
+  const chapterLabel = item => `${subject(item.subjectId)?.name || 'Subject'} · ${item.name}`;
+  const setOptions = (select, items, selected, placeholder, getLabel) => {
+    const fragment = document.createDocumentFragment();
+    const empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = placeholder;
+    fragment.append(empty);
+    for (const item of items) {
+      const option = document.createElement('option');
+      option.value = item.id;
+      option.textContent = getLabel(item);
+      fragment.append(option);
+    }
+    select.replaceChildren(fragment);
+    select.value = items.some(item => item.id === selected) ? selected : '';
+  };
+  setOptions(chapterSelect, choices.chapters, choices.chapterId, 'Not linked', chapterLabel);
+  const validLectureId = choices.lectures.some(item => item.id === lectureId) ? lectureId : '';
+  setOptions(lectureSelect, choices.lectures, validLectureId, 'Not linked', item => lectureLabel(item, state));
+}
+
 function sessionForm() {
   const chapterChoices=state.chapters.map(x=>({id:x.id,name:`${subject(x.subjectId)?.name||'Subject'} · ${x.name}`}));
   const lectureChoices=state.lectures.map(x=>({id:x.id,name:lectureLabel(x,state)}));
-  openModal({title:'Add study session',subtitle:'Manual entries are useful for study time completed away from the timer.',content:`${dateInput()}<div class="form-grid">${field('Duration (minutes)','minutes',30,'number',{min:1,step:1,required:true})}${field('Activity','activity','general','select',{options:[{value:'lecture',label:'Watching lectures'},{value:'recall',label:'Active recall'},{value:'homework',label:'Homework questions'},{value:'extra',label:'Extra/reference questions'},{value:'revision',label:'Revision'},{value:'general',label:'General study'}]})}</div>${subjectsSelect()}${field('Chapter (optional)','chapterId','','select',{options:selectOptions(chapterChoices)})}${field('Lecture (optional)','lectureId','','select',{options:selectOptions(lectureChoices)})}${field('Planner task (optional)','taskId','','select',{options:selectOptions(state.tasks.map(task=>({id:task.id,name:`${task.date} · ${task.title}`})))})}${field('Notes','notes','','textarea')}`,onSubmit:async fd=>{const minutes=num(fd,'minutes',30);if(!minutes)throw new Error('Enter a duration greater than zero.');const taskId=val(fd,'taskId');const linkedTask=state.tasks.find(task=>task.id===taskId);const subjectId=val(fd,'subjectId')||linkedTask?.subjectId||'';const lectureId=val(fd,'lectureId')||linkedTask?.lectureId||'';const linkedLecture=lecture(lectureId);const chapterId=val(fd,'chapterId')||linkedTask?.chapterId||linkedLecture?.chapterId||'';const linkedChapter=chapter(chapterId||linkedLecture?.chapterId);if(lectureId&&chapterId&&linkedLecture?.chapterId!==chapterId)throw new Error('Selected lecture does not belong to the selected chapter.');if(subjectId&&linkedChapter&&linkedChapter.subjectId!==subjectId)throw new Error('Selected chapter does not belong to the selected subject.');if(linkedTask&&((linkedTask.subjectId&&subjectId&&linkedTask.subjectId!==subjectId)||(linkedTask.chapterId&&chapterId&&linkedTask.chapterId!==chapterId)||(linkedTask.lectureId&&lectureId&&linkedTask.lectureId!==lectureId)))throw new Error('The study session links conflict with the selected Planner task.');state.sessions.push({id:createId('sess'),date:val(fd,'date'),durationMs:minutes*60000,activity:val(fd,'activity'),subjectId:subjectId||linkedChapter?.subjectId||'',chapterId:linkedChapter?.id||'',lectureId:lectureId||'',taskId:linkedTask?.id||'',taskTitle:linkedTask?.title||'',notes:val(fd,'notes'),source:'manual',createdAt:new Date().toISOString()});await persist();toast('Study session saved.');}});
+  const subjectField = subjectsSelect().replace('<select id="field-subjectId"', '<select id="field-subjectId" data-study-link="subject"');
+  const chapterField = field('Chapter (optional)','chapterId','','select',{options:selectOptions(chapterChoices,'id','name','Not linked')}).replace('<select id="field-chapterId"', '<select id="field-chapterId" data-study-link="chapter"');
+  const lectureField = field('Lecture (optional)','lectureId','','select',{options:selectOptions(lectureChoices,'id','name','Not linked')}).replace('<select id="field-lectureId"', '<select id="field-lectureId" data-study-link="lecture"');
+  openModal({title:'Add study session',subtitle:'Manual entries are useful for study time completed away from the timer.',content:`${dateInput()}<div class="form-grid">${field('Duration (minutes)','minutes',30,'number',{min:1,step:1,required:true})}${field('Activity','activity','general','select',{options:[{value:'lecture',label:'Watching lectures'},{value:'recall',label:'Active recall'},{value:'homework',label:'Homework questions'},{value:'extra',label:'Extra/reference questions'},{value:'revision',label:'Revision'},{value:'general',label:'General study'}]})}</div><div id="study-session-link-fields" class="form-grid">${subjectField}${chapterField}${lectureField}</div>${field('Planner task (optional)','taskId','','select',{options:selectOptions(state.tasks.map(task=>({id:task.id,name:`${task.date} · ${task.title}`})))})}${field('Notes','notes','','textarea')}`,onSubmit:async fd=>{const minutes=num(fd,'minutes',30);if(!minutes)throw new Error('Enter a duration greater than zero.');const taskId=val(fd,'taskId');const linkedTask=state.tasks.find(task=>task.id===taskId);const subjectId=val(fd,'subjectId')||linkedTask?.subjectId||'';const lectureId=val(fd,'lectureId')||linkedTask?.lectureId||'';const linkedLecture=lecture(lectureId);const chapterId=val(fd,'chapterId')||linkedTask?.chapterId||linkedLecture?.chapterId||'';const linkedChapter=chapter(chapterId||linkedLecture?.chapterId);if(lectureId&&chapterId&&linkedLecture?.chapterId!==chapterId)throw new Error('Selected lecture does not belong to the selected chapter.');if(subjectId&&linkedChapter&&linkedChapter.subjectId!==subjectId)throw new Error('Selected chapter does not belong to the selected subject.');if(linkedTask&&((linkedTask.subjectId&&subjectId&&linkedTask.subjectId!==subjectId)||(linkedTask.chapterId&&chapterId&&linkedTask.chapterId!==chapterId)||(linkedTask.lectureId&&lectureId&&linkedTask.lectureId!==lectureId)))throw new Error('The study session links conflict with the selected Planner task.');state.sessions.push({id:createId('sess'),date:val(fd,'date'),durationMs:minutes*60000,activity:val(fd,'activity'),subjectId:subjectId||linkedChapter?.subjectId||'',chapterId:linkedChapter?.id||'',lectureId:lectureId||'',taskId:linkedTask?.id||'',taskTitle:linkedTask?.title||'',notes:val(fd,'notes'),source:'manual',createdAt:new Date().toISOString()});await persist();toast('Study session saved.');}});
 }
 
 async function startTimer() {
@@ -866,30 +996,41 @@ async function startTimer() {
   if(lectureId&&chapterId&&linkedLecture?.chapterId!==chapterId)throw new Error('Selected lecture does not belong to the selected chapter.');
   if(subjectId&&linkedChapter&&linkedChapter.subjectId!==subjectId)throw new Error('Selected chapter does not belong to the selected subject.');
   const activity=$('#timer-activity')?.value||state.timer.activity||'general';
-  const today=todayKey();const dayBase=state.timer.startedDate===today?Number(state.timer.elapsedAtDayStart??state.timer.elapsedBeforeStart??0):Number(state.timer.elapsedBeforeStart||0);state.timer={...state.timer,subjectId:subjectId||linkedChapter?.subjectId||'',chapterId:linkedChapter?.id||'',lectureId,activity,running:true,startedAt:Date.now(),startedDate:today,elapsedAtDayStart:dayBase};
+  const today=todayKey();const dayBase=state.timer.startedDate===today?Number(state.timer.elapsedAtDayStart??state.timer.elapsedBeforeStart??0):Number(state.timer.elapsedBeforeStart||0);
+  const resumedTimer = closeTimerBreak(state.timer, Date.now());
+  state.timer={...resumedTimer,subjectId:subjectId||linkedChapter?.subjectId||'',chapterId:linkedChapter?.id||'',lectureId,activity,running:true,startedAt:Date.now(),startedDate:today,elapsedAtDayStart:dayBase};
   await persist();startTimerLoop();toast('Timer started.');
 }
 async function pauseTimer() {
-  state.timer.elapsedBeforeStart=currentTimerMs(state);state.timer.running=false;state.timer.startedAt=null;
-  await persist();toast('Timer paused.');
+  state.timer.elapsedBeforeStart=currentTimerMs(state);state.timer.running=false;state.timer.startedAt=null;state.timer.breakStartedAt=Date.now();
+  await persist();startTimerLoop();toast('Timer paused. Break started.');
 }
 async function stopTimer() {
   const ms=currentTimerMs(state);const t=state.timer;const date=t.startedDate||todayKey();
-  if(ms>0)state.sessions.push({id:createId('sess'),date,durationMs:ms,activity:t.activity||'general',subjectId:t.subjectId||'',chapterId:t.chapterId||'',lectureId:t.lectureId||'',taskId:t.taskId||'',taskTitle:t.taskTitle||'',notes:'',source:'timer',createdAt:new Date().toISOString()});
-  state.timer={running:false,startedAt:null,elapsedBeforeStart:0,subjectId:t.subjectId||'',chapterId:t.chapterId||'',lectureId:t.lectureId||'',taskId:'',taskTitle:'',activity:t.activity||'general'};
-  await persist();toast(ms>0?`Session saved · ${formatDuration(ms)}.`:'No elapsed time to save.');
+  const finalizedTimer=closeTimerBreak(t, Date.now());
+  if(ms>0)state.sessions.push({id:createId('sess'),date,durationMs:ms,breakDurationMs:finalizedTimer.breakDurationMs||0,breaks:finalizedTimer.breaks||[],activity:t.activity||'general',subjectId:t.subjectId||'',chapterId:t.chapterId||'',lectureId:t.lectureId||'',taskId:t.taskId||'',taskTitle:t.taskTitle||'',notes:'',source:'timer',createdAt:new Date().toISOString()});
+  state.timer={running:false,startedAt:null,elapsedBeforeStart:0,breakStartedAt:null,breaks:[],breakDurationMs:0,subjectId:t.subjectId||'',chapterId:t.chapterId||'',lectureId:t.lectureId||'',taskId:'',taskTitle:'',activity:t.activity||'general'};
+  clearInterval(timerInterval);await persist();toast(ms>0?`Session saved · ${formatDuration(ms)} focused${finalizedTimer.breakDurationMs?` · ${formatDuration(finalizedTimer.breakDurationMs)} away`:''}.`:'No focused time to save.');
 }
 async function discardTimer() {
-  state.timer={running:false,startedAt:null,elapsedBeforeStart:0,subjectId:state.timer.subjectId||'',chapterId:state.timer.chapterId||'',lectureId:state.timer.lectureId||'',taskId:'',taskTitle:'',activity:state.timer.activity||'general'};
-  await persist();toast('Timer cleared.');
+  const t=state.timer;
+  state.timer={running:false,startedAt:null,elapsedBeforeStart:0,breakStartedAt:null,breaks:[],breakDurationMs:0,subjectId:t.subjectId||'',chapterId:t.chapterId||'',lectureId:t.lectureId||'',taskId:'',taskTitle:'',activity:t.activity||'general'};
+  clearInterval(timerInterval);await persist();toast('Timer and its break history cleared.');
 }
 function startTimerLoop() {
   clearInterval(timerInterval);timerInterval=setInterval(updateTimerDisplay,1000);
 }
 function updateTimerDisplay() {
-  const node=$('#timer-display');if(!node)return;
+  const timer=state?.timer||{};
   const ms=currentTimerMs(state);const total=Math.floor(ms/1000),h=Math.floor(total/3600),m=Math.floor(total%3600/60),ss=total%60;
-  node.textContent=[h,m,ss].map(n=>String(n).padStart(2,'0')).join(':');
+  const node=$('#timer-display');if(node)node.textContent=[h,m,ss].map(n=>String(n).padStart(2,'0')).join(':');
+  const currentBreakMs=currentTimerBreakMs(timer);
+  const breakNode=$('#timer-break-display');
+  if(breakNode){breakNode.hidden=!timer.breakStartedAt;breakNode.textContent=`Current break · ${formatDuration(currentBreakMs)}`;}
+  const completedBreaks=Array.isArray(timer.breaks)?timer.breaks.length:0;
+  const totalBreakMs=Math.max(0,Number(timer.breakDurationMs)||0)+currentBreakMs;
+  const summaryNode=$('#timer-break-summary');
+  if(summaryNode){summaryNode.hidden=completedBreaks===0&&!timer.breakStartedAt;summaryNode.textContent=`${completedBreaks+(timer.breakStartedAt?1:0)} break${completedBreaks+(timer.breakStartedAt?1:0)===1?'':'s'} · Total away ${formatDuration(totalBreakMs)}`;}
 }
 
 function habitForm() {
@@ -1300,7 +1441,8 @@ async function handleAction(action) {
   if(action.startsWith('edit-lecture:')) return lectureForm(lecture(action.split(':')[1])?.chapterId,lecture(action.split(':')[1]));
   if(action.startsWith('lecture-menu:')) return lectureActions(action.split(':')[1]);
   if(action.startsWith('lecture-history:')) return lectureHistory(action.split(':')[1]);
-  if(action.startsWith('toggle-lecture:')) {const l=lecture(action.split(':')[1]);if(l){l.status=l.status==='completed'?'planned':'completed';l.completedAt=l.status==='completed'?todayKey():null;if(l.status==='completed'){const created=createInitialReviewSequence(state,l,l.completedAt);if(created.length)toast(`Lecture marked complete. ${created.length} initial review${created.length===1?'':'s'} scheduled.`);}await persist();if(l.status!=='completed')toast('Lecture reopened. Existing review history was kept.');}return;}
+  if(action.startsWith('prepare-lecture:')) return lecturePreparationForm(action.split(':')[1]);
+  if(action.startsWith('toggle-lecture:')) {const l=lecture(action.split(':')[1]);if(l){if(l.status==='completed'){l.status='planned';l.completedAt=null;await persist();toast('Lecture reopened. Existing preparation and review history were kept.');}else{l.status='completed';l.completedAt=todayKey();if(!l.prepCompletedAt)l.preparationStatus='pending';await persist();if(l.preparationStatus==='pending')lecturePreparationForm(l.id);else toast('Lecture marked complete. Existing preparation remains available.');}}return;}
   if(action.startsWith('new-recall:')) return recallForm(action.split(':')[1]);
   if(action.startsWith('new-practice-lecture:')) return practiceForm({lectureId:action.split(':')[1]});
   if(action.startsWith('new-practice-chapter:')) return practiceForm({chapterId:action.split(':')[1]});
@@ -1467,8 +1609,12 @@ document.addEventListener('change', async event => {
     if(!(n>=1&&n<=180)){toast('Enter a whole number of minutes from 1 to 180.','error');return;}
     state.settings.reminderLeadMinutes=n;await persist();toast('Reminder lead time saved.');return;
   }
+  if(target.matches('[data-study-link]') && target.closest('#study-session-link-fields')){
+    updateStudySessionLinkFields(target.closest('#study-session-link-fields'), target.dataset.studyLink || '');
+    return;
+  }
   if(target.id==='timer-subject'){state.timer.taskId='';state.timer.taskTitle='';state.timer.subjectId=target.value;const selectedChapter=chapter(state.timer.chapterId);const selectedLecture=lecture(state.timer.lectureId);if((selectedChapter&&selectedChapter.subjectId!==target.value)||(selectedLecture&&chapter(selectedLecture.chapterId)?.subjectId!==target.value)){state.timer.chapterId='';state.timer.lectureId='';}await persist();return;}
-  if(target.id==='timer-chapter'){state.timer.taskId='';state.timer.taskTitle='';state.timer.chapterId=target.value;const selectedChapter=chapter(target.value);if(selectedChapter){state.timer.subjectId=selectedChapter.subjectId;const selectedLecture=lecture(state.timer.lectureId);if(selectedLecture&&selectedLecture.chapterId!==target.value)state.timer.lectureId='';}await persist();return;}
+  if(target.id==='timer-chapter'){state.timer.taskId='';state.timer.taskTitle='';state.timer.chapterId=target.value;const selectedChapter=chapter(target.value);if(selectedChapter){state.timer.subjectId=selectedChapter.subjectId;const selectedLecture=lecture(state.timer.lectureId);if(selectedLecture&&selectedLecture.chapterId!==target.value)state.timer.lectureId='';}else if(!target.value){state.timer.lectureId='';}await persist();return;}
   if(target.id==='timer-lecture'){state.timer.taskId='';state.timer.taskTitle='';state.timer.lectureId=target.value;const selectedLecture=lecture(target.value);if(selectedLecture){state.timer.chapterId=selectedLecture.chapterId;state.timer.subjectId=chapter(selectedLecture.chapterId)?.subjectId||state.timer.subjectId;}await persist();return;}
   if(target.id==='timer-activity'){state.timer.activity=target.value;await persist({rerender:false});return;}
   if(target.id==='review-capacity'){state.settings.reviewDailyCapacity=Math.max(5,Math.min(60,Number(target.value)||22));rebalanceAdaptiveReviews(state);await persist();toast('Review queue capacity updated.');return;}
@@ -1600,11 +1746,19 @@ function renderOnboardingStep(step = Number(state.ui.onboardingStep) || 0) {
           const lectureCountMode = val(fd,'onboardChapterCountMode') || 'unknown';
           if (!['known','unknown','flexible'].includes(lectureCountMode)) throw new Error('Choose a valid lecture-count approach.');
           let totalLectures = null;
+          let estimatedLectures = null;
+          const rawLectureCount = val(fd,'onboardChapterLectures');
           if (lectureCountMode === 'known') {
             totalLectures = num(fd,'onboardChapterLectures',0);
-            if (!Number.isInteger(totalLectures) || totalLectures < 1) throw new Error('Enter a positive whole-number total, or choose Unknown for now / Flexible.');
+            if (!Number.isInteger(totalLectures) || totalLectures < 1 || totalLectures > 500) throw new Error('Enter a confirmed whole-number total from 1 to 500, or choose Unknown for now / Flexible.');
+          } else if (lectureCountMode === 'unknown' && rawLectureCount !== '') {
+            estimatedLectures = num(fd,'onboardChapterLectures',0);
+            if (!Number.isInteger(estimatedLectures) || estimatedLectures < 1 || estimatedLectures > 500) throw new Error('Enter a rough whole-number estimate from 1 to 500, or leave it blank.');
           }
-          state.chapters.push({id:createId('ch'),subjectId,name,academicStage:stageId,lectureCountMode,totalLectures,lastKnownTotal:totalLectures,notes:'',createdAt:new Date().toISOString()});
+          const createdChapter={id:createId('ch'),subjectId,name,academicStage:stageId,lectureCountMode,totalLectures,estimatedLectures,lastKnownTotal:totalLectures,notes:'',createdAt:new Date().toISOString()};
+          state.chapters.push(createdChapter);
+          const targetCount=lectureCountMode==='known'?totalLectures:lectureCountMode==='unknown'?estimatedLectures:0;
+          ensureLecturePlaceholders(state,createdChapter,targetCount||0);
         }
       }
       if (current === steps.length - 1) {
@@ -1796,6 +1950,13 @@ async function requestNotificationPermission() {
 
 async function init() {
   state=await loadState();setFormatPreferences(state.settings);
+  // Idempotently backfill numbered lecture records for previously configured totals/estimates.
+  let generatedPlaceholders=0;
+  for(const chapterRecord of state.chapters){
+    const target=chapterRecord.lectureCountMode==='known'?Number(chapterRecord.totalLectures||0):chapterRecord.lectureCountMode==='unknown'?Number(chapterRecord.estimatedLectures||0):0;
+    generatedPlaceholders+=ensureLecturePlaceholders(state,chapterRecord,target);
+  }
+  if(generatedPlaceholders) console.info(`Created ${generatedPlaceholders} missing numbered lecture entries from saved chapter counts/estimates.`);
   const requestedPage = new URLSearchParams(location.search).get('xenlyf-page');
   page = NOTIFICATION_PAGES.has(requestedPage) ? requestedPage : 'today';
   state.ui.activePage=page;rebalanceAdaptiveReviews(state);
@@ -1807,13 +1968,13 @@ async function init() {
   const refreshSystemTheme = () => { if (state.settings.theme === 'system') applyTheme(); };
   if (typeof systemThemeQuery?.addEventListener === 'function') systemThemeQuery.addEventListener('change', refreshSystemTheme);
   else systemThemeQuery?.addListener?.(refreshSystemTheme);
-  if(state.timer?.running){state.timer.elapsedBeforeStart=currentTimerMs(state);state.timer.running=false;state.timer.startedAt=null;}
+  if(state.timer?.running){state.timer.elapsedBeforeStart=currentTimerMs(state);state.timer.running=false;state.timer.startedAt=null;state.timer.breakStartedAt=Date.now();}
   document.body.innerHTML=renderShell(state,page);
   syncViewportLayout();
   render();
   startLiveClock();
   setMenuOpen(mobileSidebarLayout() ? false : desktopSidebarOpen);
-  if(state.timer?.running)startTimerLoop();
+  if(state.timer?.running||state.timer?.breakStartedAt)startTimerLoop();
   startTaskReminderLoop();
   // Save any normalised state and make sure the first visit has a durable database entry.
   await persist({rerender:false});

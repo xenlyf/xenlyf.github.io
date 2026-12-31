@@ -1,3 +1,30 @@
+## 3.4.14 — Study timer break tracking
+
+- Pausing a running timer starts a live break clock. Resuming closes and records that break; leaving the app while paused does not stop the break clock.
+- The timer shows the current break, completed break count and cumulative time away. Each saved timer session retains individual break start/end/duration records and total away time.
+- Paused sessions can now be stopped and saved without resuming first. Discard clears both focus time and the unsaved break history.
+- Focused duration remains the only duration counted in Study Time analytics and targets. Breaks are shown separately in recent session history and are never added to focused study time.
+- Older sessions and workspaces normalize safely with zero breaks. No database schema change, destructive migration or user-data reset.
+
+## 3.4.13 — Study Time subject / chapter / lecture selector filtering
+
+- Study Time timer chapter options now show only chapters belonging to the selected subject. Lecture options now show only lectures from the selected chapter, or from the selected subject when no chapter is chosen.
+- Selecting a chapter resolves its owning subject; changing a subject clears incompatible chapter and lecture links. Stale or invalid saved links are not displayed as valid choices.
+- Applied the same cascading selector behavior to manually added Study Time sessions, not only the focus timer.
+- Added regression coverage for subject-scoped chapters, chapter-scoped lectures, subject-only lecture filtering, inferred parent relationships and stale IDs.
+- Bumped the app and service-worker cache version. No database schema change, data migration or user-data reset.
+
+## 3.4.12 — Connected lecture preparation and study-time workflow
+
+- Fixed Learning priorities so only chapters with zero lecture records receive “Add first lecture”; chapters with existing records now show the next incomplete lecture or an action to adjust the chapter count.
+- Chapter counts now generate numbered lecture entries automatically for confirmed totals and optional rough estimates. Estimates can be edited later, remain explicitly approximate, and do not enter confirmed coverage percentages. Existing lecture records are never deleted when the estimate is reduced.
+- Applied the same count/estimate behavior during first-run onboarding and idempotently backfill missing numbered entries for existing chapters on startup.
+- Completing a lecture now opens a same-day preparation checkpoint: reread source notes, confirm consolidation, save concise consolidated notes, and write active-recall questions before reviews are scheduled. Prepared questions appear in review forms. Older completed lectures without a recorded checkpoint are marked as needing preparation the first time this workflow runs; their review history is preserved, but reviews cannot be scheduled or completed until preparation is recorded.
+- Preparation is recorded as Active recall study time; completed reviews are automatically recorded as Revision sessions. Both are linked to the relevant subject, chapter and lecture where available.
+- Made preparation/review duration validation atomic so an idle-time warning cannot partially mark a lecture prepared or a review complete.
+- Removed the app version from the browser title, social preview title and installed-app manifest name. Social preview metadata remains descriptive and version-independent.
+- No database schema migration, dependency, or local-data reset. Existing records are normalized and preserved.
+
 ## 3.4.11 — Stable Planner time-slot test
 
 - Fixed a time-dependent Planner smoke test that used a hard-coded date in the past after the calendar advanced beyond it.
